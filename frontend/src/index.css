@@ -1,0 +1,129 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --color-primary: #35457F;
+  --color-primary-dark: #2D3B70;
+  --color-primary-soft: #EEF1FA;
+  --color-on-primary: #FFFFFF;
+  --color-brand-navy: #2B559A;
+  --color-ink: #202124;
+  --color-body: #4D5158;
+  --color-body-mid: #7B8088;
+  --color-mute: #A3A7AE;
+  --color-canvas: #F4F5F7;
+  --color-canvas-soft: #F8F9FA;
+  --color-canvas-card: #FFFFFF;
+  --color-canvas-mid: #EEF0F3;
+  --color-hairline: #E5E7EB;
+  --color-sunset: #FF7A17;
+  --color-sunset-soft: #FFF1E7;
+  --color-breeze: #A0C3EC;
+  --color-success: #2E9B67;
+  --color-success-soft: #EAF7F0;
+  --color-warning: #B47B36;
+  --color-warning-soft: #FDF4E7;
+  --color-danger: #D14D4D;
+  --color-danger-soft: #FDECEC;
+
+  --font-zh: "PingFang SC", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-en: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-zh);
+    color: var(--color-ink);
+    background-color: var(--color-canvas);
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 22px;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--color-hairline);
+  }
+}
+
+.tabular-nums {
+  font-family: var(--font-en);
+  font-variant-numeric: tabular-nums;
+}
+
+.content-module {
+  background-color: var(--color-canvas-card);
+  border: 1px solid var(--color-hairline);
+  border-radius: 12px;
+  padding: 20px;
+}
+
+.sub-surface {
+  background-color: var(--color-canvas-soft);
+  border: 1px solid var(--color-hairline);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.aps-input {
+  background-color: var(--color-canvas-soft);
+  color: var(--color-ink);
+  border: 1px solid var(--color-hairline);
+  border-radius: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 14px;
+  line-height: 22px;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.aps-input:focus {
+  border-color: var(--color-primary);
+  background-color: var(--color-canvas-card);
+}
+
+.aps-input::placeholder {
+  color: var(--color-mute);
+}
+
+.aps-select {
+  background-color: var(--color-canvas-card);
+  color: var(--color-ink);
+  border: 1px solid var(--color-hairline);
+  border-radius: 8px;
+  height: 38px;
+  padding: 0 12px;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.aps-select:focus {
+  border-color: var(--color-primary);
+}
+
+/* 克制的细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #D5D9E0;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #B8BEC9;
+}

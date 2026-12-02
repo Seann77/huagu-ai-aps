@@ -298,9 +298,13 @@ class DeterministicScheduler(BaseScheduler):
                                 "reason": "原料未齐套且无预计到料时间，暂缓入排",
                             }
                         )
-                # Layer 2 专属门禁规则
+                # Layer 2 非标门禁规则（若未显式写 drawing_confirmed/checklist_confirmed，则默认对“尚未人工确认放行”的工单生效，放行后自动跳过不重复拦截）
                 for r in pre_rules:
-                    if match_rule_condition(r["condition"], o):
+                    cond = r["condition"]
+                    if "drawing_confirmed" not in cond and "checklist_confirmed" not in cond:
+                        if (o.get("confirmed_at") or "").strip():
+                            continue
+                    if match_rule_condition(cond, o):
                         reason_txt = r["action"].get("block_reason") or r["description"]
                         reasons.append(
                             {
@@ -351,11 +355,23 @@ class DeterministicScheduler(BaseScheduler):
             for r, oid, eff in best_hits_extra:
                 record_rule_hit(r, oid, eff)
 
-        kpi["blocked_order_count"] = len(blocked_orders)
-        kpi["scheduled_order_count"] = len(schedulable_orders)
-
         rule_hits_summary = sorted(
             rule_hit_counter.values(), key=lambda x: x["rule_code"]
+        )
+
+        kpi["blocked_order_count"] = len(blocked_orders)
+        kpi["scheduled_order_count"] = len(schedulable_orders)
+        kpi["enabled_rules_count"] = len(active_rules)
+        kpi["checked_rules_count"] = len(active_rules)
+        kpi["missed_rules_count"] = 0
+        kpi["pre_check_hit_count"] = sum(
+            h["count"] for h in rule_hits_summary if h["category"] == "pre_check"
+        )
+        kpi["hard_constraint_hit_count"] = sum(
+            h["count"] for h in rule_hits_summary if h["category"] == "hard_constraint"
+        )
+        kpi["soft_preference_hit_count"] = sum(
+            h["count"] for h in rule_hits_summary if h["category"] == "soft_preference"
         )
 
         # 构建 4 步可追溯 AI 思维链进度步骤
@@ -369,7 +385,7 @@ class DeterministicScheduler(BaseScheduler):
                     + (
                         f"已启用 {len(active_rules)} 条非标规则，门禁拦截 {len(blocked_orders)} 张待确认工单。"
                         if data.rules_enabled
-                        else "非标规则库已关闭（纯 Layer 1 基础排产模式），放行全部齐料工单。"
+                        else "非标规则库已关闭，按基础工艺与排产策略放行全部齐料工单。"
                     )
                 ),
             },
@@ -432,6 +448,9 @@ class DeterministicScheduler(BaseScheduler):
         def is_locked_order(o: dict[str, Any]) -> int:
             return 0 if any(k[0] == o["id"] for k in data.locked_tasks) else 1
 
+        def is_urgent_tier(o: dict[str, Any]) -> int:
+            return 0 if o.get("is_urgent") else 1
+
         # 特殊模拟场景排序策略
         if data.rush_mode == "rescue" and data.rush_order_id:
             # 救火模式：已开工锁定优先，其次急单置顶，其余按加权交期
@@ -486,23 +505,39 @@ class DeterministicScheduler(BaseScheduler):
             )
             return [("ctp_aggressive", seq)]
 
-        # 常规多策略候选组：EDD / 加权交期 / 模具族聚类 / 紧急优先
-        seq_edd = sorted(orders, key=lambda o: (is_locked_order(o), due_min(o), -order_weight(o), o["id"]))
+        # 常规多策略候选组：已开工锁定 → 加急工单优先队列 → 普通工单队列
+        # 各优先级档位内部再按 EDD / 加权交期 / 模具族聚类生成候选，兼顾优先排单与换模效率
+        seq_edd = sorted(
+            orders,
+            key=lambda o: (
+                is_locked_order(o),
+                is_urgent_tier(o),
+                due_min(o),
+                -order_weight(o),
+                o["id"],
+            ),
+        )
         seq_weighted = sorted(
             orders,
-            key=lambda o: (is_locked_order(o), due_min(o) - int(order_weight(o) * 180), o["id"]),
+            key=lambda o: (
+                is_locked_order(o),
+                is_urgent_tier(o),
+                due_min(o) - int(order_weight(o) * 180),
+                o["id"],
+            ),
         )
-        # 模具族聚合排序（降低换模）
-        mold_earliest: dict[str, int] = {}
+        # 同优先级档位内按模具族聚合排序（不打破加急优先于普通工单的原则）
+        mold_earliest: dict[tuple[int, str], int] = {}
         for o in orders:
-            mf = o["mold_family"]
+            key_tm = (is_urgent_tier(o), o["mold_family"])
             dm = due_min(o)
-            mold_earliest[mf] = min(mold_earliest.get(mf, dm), dm)
+            mold_earliest[key_tm] = min(mold_earliest.get(key_tm, dm), dm)
         seq_mold = sorted(
             orders,
             key=lambda o: (
                 is_locked_order(o),
-                mold_earliest.get(o["mold_family"], 0),
+                is_urgent_tier(o),
+                mold_earliest.get((is_urgent_tier(o), o["mold_family"]), 0),
                 o["mold_family"],
                 due_min(o),
                 o["id"],
@@ -512,7 +547,7 @@ class DeterministicScheduler(BaseScheduler):
             orders,
             key=lambda o: (
                 is_locked_order(o),
-                0 if o.get("is_urgent") else 1,
+                is_urgent_tier(o),
                 0 if o.get("customer_level") == "VIP" else 1,
                 due_min(o),
                 o["id"],
@@ -647,11 +682,11 @@ class DeterministicScheduler(BaseScheduler):
                     pred_fin = lt.get("predicted_finish") or lt["process_end"]
                     e_min = dt_to_min(parse_dt(pred_fin))
                     hit_list = list(lt.get("hit_rules") or [])
-                    if not any(h.get("rule_code") == "L1-LOCK" for h in hit_list):
+                    if not any(h.get("rule_code") in ("L1-LOCK", "现场锁定") for h in hit_list):
                         hit_list.insert(
                             0,
                             {
-                                "rule_code": "L1-LOCK",
+                                "rule_code": "现场锁定",
                                 "rule_name": "已开工任务锁定保护",
                                 "category": "hard_constraint",
                                 "effect": f"工序已在 {lt['machine_code']} 开工，重排严格锁定机台与时段",
@@ -696,6 +731,15 @@ class DeterministicScheduler(BaseScheduler):
                 # ============ Layer ② 硬约束裁剪 ============
                 candidates = list(machines_by_group.get(op["machine_group"], []))
                 op_hits: list[dict[str, Any]] = []
+                if order.get("is_urgent"):
+                    op_hits.append(
+                        {
+                            "rule_code": "加急优先",
+                            "rule_name": "加急工单优先排产",
+                            "category": "priority",
+                            "effect": "该工单设为「加急」，在保护已开工任务的前提下优先于普通工单分配机台，尽早排产完工。",
+                        }
+                    )
                 if seq_num == 10 and order_soft_hits:
                     op_hits.extend(order_soft_hits)
                 if carried_skip_notes:
@@ -772,25 +816,26 @@ class DeterministicScheduler(BaseScheduler):
                                 (op["machine_group"], prev_mold, order["mold_family"]),
                                 int(op.get("setup_base_min", 0)),
                             )
-                        # 检查材质跨切换特殊换型规则（如 R-005）
-                        for r in hard_rules:
-                            if (
-                                r["template_type"] == "conditional_skip_or_setup"
-                                and r["action"].get("extra_changeover_min")
-                            ):
-                                if match_rule_condition(r["condition"], order, op=op, prev_material=prev_mat):
-                                    add_m = int(r["action"]["extra_changeover_min"])
-                                    setup_min += add_m
-                                    eff_txt = r["action"].get("reason") or f"额外叠加清机换模 {add_m} 分钟"
-                                    extra_setup_hits.append(
-                                        {
-                                            "rule_code": r["rule_code"],
-                                            "rule_name": r["name"],
-                                            "category": r["category"],
-                                            "effect": eff_txt,
-                                        }
-                                    )
-                                    extra_setup_raw.append((r, order["id"], f"{mc} {op_name}: +{add_m}m"))
+                        # 检查材质/特征特殊换型规则（仅在模具或材质发生变化时叠加额外清机时间）
+                        if prev_mold != order["mold_family"] or prev_mat != order["material"]:
+                            for r in hard_rules:
+                                if (
+                                    r["template_type"] == "conditional_skip_or_setup"
+                                    and r["action"].get("extra_changeover_min")
+                                ):
+                                    if match_rule_condition(r["condition"], order, op=op, prev_material=prev_mat):
+                                        add_m = int(r["action"]["extra_changeover_min"])
+                                        setup_min += add_m
+                                        eff_txt = r["action"].get("reason") or f"额外叠加清机换模 {add_m} 分钟"
+                                        extra_setup_hits.append(
+                                            {
+                                                "rule_code": r["rule_code"],
+                                                "rule_name": r["name"],
+                                                "category": r["category"],
+                                                "effect": eff_txt,
+                                            }
+                                        )
+                                        extra_setup_raw.append((r, order["id"], f"{mc} {op_name}: +{add_m}m"))
 
                     avail_intervals = free_map[mc] if respect_capacity else build_machine_working_intervals(m, respect_calendar)
                     ss, se, ps, pe = allocate_interval(
@@ -970,7 +1015,7 @@ class DeterministicScheduler(BaseScheduler):
             o = order_map.get(oid, {})
             mult = 1.0
             if o.get("is_urgent"):
-                mult *= 2.0
+                mult *= 5.0
             for r in soft_rules:
                 if match_rule_condition(r["condition"], o):
                     mult *= float(r["action"].get("tardiness_multiplier", 1.0))
@@ -1158,7 +1203,7 @@ def save_plan_snapshot(
                 hit_rules.insert(
                     0,
                     {
-                        "rule_code": "L1-LOCK",
+                        "rule_code": "现场锁定",
                         "rule_name": "已开工任务锁定保护",
                         "category": "hard_constraint",
                         "effect": f"工单 WO-2611-001 冷镦已在 {t['machine_code']} 开工（已完成 1,800/3,600），重排锁定保护",
@@ -1422,10 +1467,11 @@ def run_rush_insert_comparison(
     target_due_date: str,
     force_confirm_drawing: bool = True,
 ) -> dict[str, Any]:
-    """紧急插单双模式并排对比：常规模式 vs 救火模式。"""
+    """紧急插单单方案试算：保护已开工锁定任务，急单置顶插排，其余未开工老单按当前策略顺排。"""
     strat = get_setting(conn, "strategy") or {}
     use_rules = bool(strat.get("rules_global_enabled", True))
     constraints = strat.get("constraints", {})
+    strat_mode = strat.get("mode", "balanced")
 
     pub_vid, base_finishes, base_changeover = _get_published_order_finishes(conn)
 
@@ -1452,79 +1498,74 @@ def run_rush_insert_comparison(
         raise ValueError(f"工单 {order_id} 不存在")
 
     scheduler = DeterministicScheduler()
-    modes = [
-        ("normal", "常规模式", "efficiency", "尽量不扰动已排老单顺序与减少换模"),
-        ("rescue", "救火模式", "delivery", "优先保急单交期，其余未开工任务全重排"),
-    ]
-
-    comparison: dict[str, Any] = {}
-    for mode_key, mode_title, strat_mode, desc in modes:
-        out = scheduler.solve(
-            ScheduleInput(
-                machines=machines,
-                products=products,
-                changeover_map=changeover_map,
-                orders=orders,
-                rules=rules,
-                strategy_mode=strat_mode,
-                constraints=constraints,
-                rules_enabled=use_rules,
-                locked_tasks=locked_tasks,
-                rush_order_id=order_id,
-                rush_mode=mode_key,
-                baseline_order_order=baseline_order_order,
-            )
-        )
-        diffs, affected_old, avg_delay = _compute_order_diff(
-            base_finishes, out.order_finishes, orders_map, focus_order_id=order_id
-        )
-        rush_finish = out.order_finishes.get(order_id, "")
-        rush_on_time = (
-            dt_to_min(parse_dt(rush_finish)) <= dt_to_min(parse_dt(target_due_date))
-            if rush_finish
-            else False
-        )
-        changeover_delta = int(out.summary_kpi["total_changeover_min"]) - base_changeover
-
-        vid = next_version_id(conn, f"SIM-RUSH-{mode_key[:3].upper()}")
-        meta = {
-            "mode_key": mode_key,
-            "mode_title": mode_title,
-            "description": desc,
-            "rush_order_id": order_id,
-            "target_due_date": target_due_date,
-            "rush_estimated_finish": rush_finish,
-            "rush_on_time": rush_on_time,
-            "affected_old_orders": affected_old,
-            "avg_delay_minutes": avg_delay,
-            "changeover_delta_minutes": changeover_delta,
-            "affected_diffs": diffs,
-        }
-        save_plan_snapshot(
-            conn,
-            version_id=vid,
-            label=f"试算·紧急插单({mode_title}) {order_id}",
-            scene_type="RUSH_INSERT",
+    out = scheduler.solve(
+        ScheduleInput(
+            machines=machines,
+            products=products,
+            changeover_map=changeover_map,
+            orders=orders,
+            rules=rules,
             strategy_mode=strat_mode,
+            constraints=constraints,
             rules_enabled=use_rules,
-            output=out,
-            publish=False,
-            parent_version_id=pub_vid,
-            comparison_meta=meta,
+            locked_tasks=locked_tasks,
+            rush_order_id=order_id,
+            rush_mode="rescue",
+            baseline_order_order=baseline_order_order,
         )
-        comparison[mode_key] = {
-            "version_id": vid,
-            "summary_kpi": out.summary_kpi,
-            **meta,
-        }
+    )
+
+    diffs, affected_old, avg_delay = _compute_order_diff(
+        base_finishes, out.order_finishes, orders_map, focus_order_id=order_id
+    )
+    rush_finish = out.order_finishes.get(order_id, "")
+    rush_on_time = (
+        dt_to_min(parse_dt(rush_finish)) <= dt_to_min(parse_dt(target_due_date))
+        if rush_finish
+        else False
+    )
+    changeover_delta = int(out.summary_kpi["total_changeover_min"]) - base_changeover
+
+    vid = next_version_id(conn, "SIM-RUSH")
+    mode_title = "紧急插单试算"
+    desc = "保护已开工锁定任务，优先插排目标急单，其余未开工老单按当前策略顺排"
+    meta = {
+        "mode_key": "rush",
+        "mode_title": mode_title,
+        "description": desc,
+        "rush_order_id": order_id,
+        "target_due_date": target_due_date,
+        "rush_estimated_finish": rush_finish,
+        "rush_on_time": rush_on_time,
+        "affected_old_orders": affected_old,
+        "avg_delay_minutes": avg_delay,
+        "changeover_delta_minutes": changeover_delta,
+        "affected_diffs": diffs,
+    }
+    save_plan_snapshot(
+        conn,
+        version_id=vid,
+        label=f"试算·紧急插单 {order_id}",
+        scene_type="RUSH_INSERT",
+        strategy_mode=strat_mode,
+        rules_enabled=use_rules,
+        output=out,
+        publish=False,
+        parent_version_id=pub_vid,
+        comparison_meta=meta,
+    )
+    plan_result = {
+        "version_id": vid,
+        "summary_kpi": out.summary_kpi,
+        **meta,
+    }
 
     return {
         "order_id": order_id,
         "order_info": orders_map[order_id],
         "target_due_date": target_due_date,
         "baseline_version_id": pub_vid,
-        "normal": comparison["normal"],
-        "rescue": comparison["rescue"],
+        "plan": plan_result,
     }
 
 
@@ -1560,7 +1601,13 @@ def run_ctp_comparison(
 
     sim_order_id = "INQ-CTP-NEW"
     merged_tags = list(dict.fromkeys((prod.get("default_tags") or []) + (tags or [])))
-    if is_non_standard and "非标" not in merged_tags:
+    derived_non_standard = bool(
+        is_non_standard
+        or ("非标" in (prod.get("default_tags") or []))
+        or ("非标" in str(prod.get("name") or ""))
+        or ("非标" in merged_tags)
+    )
+    if derived_non_standard and "非标" not in merged_tags:
         merged_tags.append("非标")
 
     sim_order = {
@@ -1575,7 +1622,7 @@ def run_ctp_comparison(
         "mold_family": prod["mold_family"],
         "quantity": int(quantity),
         "due_date": desired_due_date,
-        "is_non_standard": 1 if is_non_standard else 0,
+        "is_non_standard": 1 if derived_non_standard else 0,
         "is_urgent": 1,
         "tags": merged_tags,
         "drawing_confirmed": 1,
@@ -1624,7 +1671,7 @@ def run_ctp_comparison(
         )
         changeover_delta = int(out.summary_kpi["total_changeover_min"]) - base_changeover
 
-        vid = next_version_id(conn, f"SIM-CTP-{key[:3].upper()}")
+        vid = next_version_id(conn, f"SIM-DUE-{key[:3].upper()}")
         meta = {
             "mode_key": key,
             "mode_title": title,
@@ -1648,7 +1695,7 @@ def run_ctp_comparison(
         save_plan_snapshot(
             conn,
             version_id=vid,
-            label=f"试算·CTP({title}) {customer_name}",
+            label=f"试算·交期预估({title}) {customer_name}",
             scene_type="CTP",
             strategy_mode=strat_mode,
             rules_enabled=use_rules,

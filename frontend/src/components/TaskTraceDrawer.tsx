@@ -68,10 +68,8 @@ export const TaskTraceDrawer: React.FC<TaskTraceDrawerProps> = ({
       {/* 工单与产品基础信息 */}
       <div className="sub-surface space-y-2 text-[13px]">
         <div className="flex justify-between gap-2">
-          <span className="text-body-mid">客户 / 等级</span>
-          <span className="text-ink font-medium">
-            {task.customer_name}（{task.customer_level}）
-          </span>
+          <span className="text-body-mid">客户名称</span>
+          <span className="text-ink font-medium">{task.customer_name}</span>
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-body-mid">产品名称</span>
@@ -202,7 +200,7 @@ export const TaskTraceDrawer: React.FC<TaskTraceDrawerProps> = ({
           </div>
         ) : (
           <div className="rounded-sm border border-hairline bg-canvas-soft px-3.5 py-3 text-[13px] text-body-mid">
-            本道工序按 Layer 1 标准工艺路线与排产策略自动分配，未触发特殊约束规则。
+            按标准工艺路线与排产策略自动分配，未触发特殊规则。
           </div>
         )}
       </div>

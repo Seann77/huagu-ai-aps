@@ -1,11 +1,6 @@
-export type MainTabKey =
-  | 'dashboard'
-  | 'orders'
-  | 'plan'
-  | 'simulation'
-  | 'execution'
-  | 'rules';
+export type MainTabKey = 'rules' | 'schedule' | 'simulation';
 
+export type ScheduleSubTab = 'orders' | 'gantt' | 'utilization' | 'tasks';
 export type PlanSubTab = 'gantt' | 'utilization' | 'tasks';
 export type SimSubTab = 'rush' | 'ctp';
 export type RulesSubTab = 'master' | 'strategy' | 'rules';
@@ -60,6 +55,12 @@ export interface SummaryKpi {
   blocked_order_count: number;
   scheduled_order_count: number;
   makespan_hours: number;
+  enabled_rules_count?: number;
+  checked_rules_count?: number;
+  missed_rules_count?: number;
+  pre_check_hit_count?: number;
+  hard_constraint_hit_count?: number;
+  soft_preference_hit_count?: number;
 }
 
 export interface PlanVersion {
@@ -321,7 +322,7 @@ export interface AiAlertItem {
   message: string;
   action_label: string;
   action_type: 'navigate' | 'schedule' | string;
-  target_tab: MainTabKey;
+  target_tab: string;
 }
 
 export interface ExecutionLogItem {
@@ -340,6 +341,7 @@ export interface DashboardResponse {
   rules_global_enabled: boolean;
   strategy_mode: string;
   data_dirty: boolean;
+  dirty_reason?: string;
   kpi: {
     on_time_rate: number;
     avg_utilization: number;
@@ -461,7 +463,7 @@ export interface OrderDiffItem {
 export interface RushModeResult {
   version_id: string;
   summary_kpi: SummaryKpi;
-  mode_key: 'normal' | 'rescue';
+  mode_key: 'rush' | 'normal' | 'rescue';
   mode_title: string;
   description: string;
   rush_order_id: string;
@@ -479,8 +481,9 @@ export interface RushInsertResponse {
   order_info: OrderItem;
   target_due_date: string;
   baseline_version_id: string;
-  normal: RushModeResult;
-  rescue: RushModeResult;
+  plan?: RushModeResult;
+  normal?: RushModeResult;
+  rescue?: RushModeResult;
 }
 
 export interface CtpInquiryInfo {
@@ -540,7 +543,15 @@ export interface DraftOrder {
   tags: string[];
   raw_text: string;
   parse_notes?: string[];
+  memory_hits?: string[];
   engine_mode?: string;
+}
+
+export interface RuleConflictItem {
+  rule_code: string;
+  rule_name: string;
+  level: 'warning' | 'info' | string;
+  message: string;
 }
 
 export interface DraftRule {
@@ -552,14 +563,48 @@ export interface DraftRule {
   action: Record<string, unknown>;
   description: string;
   new_tags: string[];
+  conflicts?: RuleConflictItem[];
   human_summary?: string;
   engine_mode?: string;
 }
 
 export interface AgentChatResponse {
   ok: boolean;
+  intent?: 'parse_order' | 'draft_rule' | 'ctp_simulate' | 'rush_simulate' | 'risk_diagnose' | 'trace_qa' | string;
   answer: string;
+  tool_steps?: ThinkingStep[];
+  draft_order?: DraftOrder;
+  draft_rule?: DraftRule;
+  ctp_result?: CtpResponse;
+  rush_result?: RushInsertResponse;
   evidence: { type: string; ref: string; text: string }[];
-  suggested_action: { label: string; tab: MainTabKey } | null;
+  suggested_action: { label: string; tab: string; sub_tab?: string } | null;
   engine_mode?: string;
+}
+
+export interface AgentStatusResponse {
+  ok: boolean;
+  engine_mode: 'llm' | 'local_template' | string;
+  model_name: string;
+  memory_stats: {
+    feedback_count: number;
+    customer_pref_count: number;
+    active_rule_count: number;
+    tag_count: number;
+  };
+  recent_corrections: {
+    time: string;
+    order_id: string;
+    customer_name: string;
+    summary: string;
+  }[];
+}
+
+export interface AgentFeedbackResponse {
+  ok: boolean;
+  learned: boolean;
+  changed_fields: string[];
+  diffs: string[];
+  learned_summary: string;
+  feedback_count: number;
 }

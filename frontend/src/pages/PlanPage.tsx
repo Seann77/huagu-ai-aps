@@ -1,12 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarRange, Download, Eye, LayoutGrid, ListChecks, Send } from 'lucide-react';
+import { CalendarRange, Download, Eye, LayoutGrid, ListChecks } from 'lucide-react';
 import { api } from '../api/client';
-import { GanttChart } from '../components/GanttChart';
+import { GanttChart, type GanttZoom } from '../components/GanttChart';
+import { RuleVerificationReceipt } from '../components/RuleVerificationReceipt';
 import { TaskTraceDrawer } from '../components/TaskTraceDrawer';
 import {
   Badge,
-  Button,
-  DraftPlanBanner,
   GrandchildTabs,
   PageHeader,
   RowAction,
@@ -20,67 +19,103 @@ import type {
 } from '../types/aps';
 import {
   execStatusMeta,
-  formatMinutes,
   shortDateTime,
-  strategyModeLabel,
 } from '../utils/format';
 
 interface PlanPageProps {
   initialSubTab?: PlanSubTab;
+  embedded?: boolean;
+  versions?: PlanVersion[];
+  selectedVersionId?: string;
+  onSelectVersionId?: (versionId: string) => void;
   requestedVersionId?: string | null;
+  dataDirty?: boolean;
+  dirtyReason?: string;
+  currentStrategyMode?: string;
+  scheduling?: boolean;
+  onTriggerSchedule?: () => void;
   refreshTick: number;
-  onClearRequestedVersion: () => void;
+  onClearRequestedVersion?: () => void;
   onNavigate: (tab: MainTabKey, subTab?: string) => void;
+  onGoPendingConfirm?: () => void;
   onDataMutated: (msg: string) => Promise<void>;
 }
 
+const ZOOM_OPTIONS: { key: GanttZoom; label: string }[] = [
+  { key: 'day', label: '日览' },
+  { key: 'standard', label: '标准' },
+  { key: 'detail', label: '细节' },
+];
+
 export const PlanPage: React.FC<PlanPageProps> = ({
   initialSubTab = 'gantt',
+  embedded = false,
+  versions: versionsProp,
+  selectedVersionId: selectedVersionIdProp,
+  onSelectVersionId,
   requestedVersionId,
+  dataDirty = false,
+  dirtyReason = '',
+  currentStrategyMode,
+  scheduling = false,
+  onTriggerSchedule,
   refreshTick,
   onClearRequestedVersion,
   onNavigate,
+  onGoPendingConfirm,
   onDataMutated,
 }) => {
   const [subTab, setSubTab] = useState<PlanSubTab>(initialSubTab);
-  const [versions, setVersions] = useState<PlanVersion[]>([]);
-  const [selectedVersionId, setSelectedVersionId] = useState<string>('active');
+  const [internalVersions, setInternalVersions] = useState<PlanVersion[]>([]);
+  const [internalVersionId, setInternalVersionId] = useState<string>('active');
   const [detail, setDetail] = useState<PlanDetailResponse | null>(null);
   const [ganttView, setGanttView] = useState<'machine' | 'order'>('machine');
+  const [ganttZoom, setGanttZoom] = useState<GanttZoom>('standard');
   const [selectedTask, setSelectedTask] = useState<PlanTask | null>(null);
 
   const [filterOrder, setFilterOrder] = useState('');
   const [filterMachine, setFilterMachine] = useState('');
   const [publishing, setPublishing] = useState(false);
-  const [dispatching, setDispatching] = useState(false);
+
+  const versions = versionsProp ?? internalVersions;
+  const effectiveVersionId = selectedVersionIdProp ?? internalVersionId;
+
+  const setVersionId = (vid: string) => {
+    if (onSelectVersionId) {
+      onSelectVersionId(vid);
+    } else {
+      setInternalVersionId(vid);
+    }
+  };
 
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
   useEffect(() => {
-    if (requestedVersionId) {
-      setSelectedVersionId(requestedVersionId);
-      onClearRequestedVersion();
+    if (requestedVersionId && !onSelectVersionId) {
+      setInternalVersionId(requestedVersionId);
+      onClearRequestedVersion?.();
     }
-  }, [requestedVersionId]);
+  }, [requestedVersionId, onSelectVersionId, onClearRequestedVersion]);
 
   useEffect(() => {
+    if (versionsProp !== undefined) return;
     api.getPlans().then((res) => {
-      setVersions(res.items || []);
+      setInternalVersions(res.items || []);
     });
-  }, [refreshTick]);
+  }, [refreshTick, versionsProp]);
 
   useEffect(() => {
     api
-      .getPlanDetail(selectedVersionId)
+      .getPlanDetail(effectiveVersionId)
       .then((res) => {
         setDetail(res);
       })
       .catch(() => {
-        if (selectedVersionId !== 'active') setSelectedVersionId('active');
+        if (effectiveVersionId !== 'active') setVersionId('active');
       });
-  }, [selectedVersionId, refreshTick]);
+  }, [effectiveVersionId, refreshTick]);
 
   const filteredTasks = useMemo(() => {
     if (!detail) return [];
@@ -101,30 +136,14 @@ export const PlanPage: React.FC<PlanPageProps> = ({
     setPublishing(true);
     try {
       await api.publishPlan(detail.version.version_id);
-      setSelectedVersionId(detail.version.version_id);
+      setVersionId(detail.version.version_id);
       await onDataMutated(`已采纳并正式发布排产版本 ${detail.version.version_id}`);
     } finally {
       setPublishing(false);
     }
   };
 
-  const handleDispatch = async () => {
-    if (!detail) return;
-    setDispatching(true);
-    try {
-      const res = await api.dispatchPlan(detail.version.version_id);
-      await onDataMutated(
-        res.dispatched_count > 0
-          ? `已将 ${res.dispatched_count} 道工序任务一键下发车间执行`
-          : '当前版本工序任务均已下发车间'
-      );
-    } finally {
-      setDispatching(false);
-    }
-  };
-
   const version = detail?.version;
-  const isDraft = Boolean(version && !version.is_published);
 
   const heatCellStyle = (pct: number) => {
     if (pct >= 90) return 'bg-danger-soft text-danger border-danger/30';
@@ -135,56 +154,30 @@ export const PlanPage: React.FC<PlanPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Draft Plan Banner when viewing unpublished simulation/trial */}
-      {isDraft && version && (
-        <DraftPlanBanner
-          title={`当前为未发布试算方案：${version.version_id}（${version.label}）`}
-          description="不影响当前已发布的正式车间计划，确认无误后可一键采纳发布。"
-          adopting={publishing}
-          onAdopt={handlePublish}
-          onBackToActive={() => setSelectedVersionId('active')}
-        />
-      )}
-
-      <PageHeader
-        title="排产计划"
-        subtitle="切换计划快照版本，查看双视角甘特图、设备使用率热力与工序明细"
-        subTabs={[
-          {
-            key: 'gantt',
-            label: '甘特图',
-            icon: <CalendarRange className="w-4 h-4" strokeWidth={1.5} />,
-          },
-          {
-            key: 'utilization',
-            label: '设备使用率',
-            icon: <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />,
-          },
-          {
-            key: 'tasks',
-            label: '工序明细',
-            icon: <ListChecks className="w-4 h-4" strokeWidth={1.5} />,
-          },
-        ]}
-        activeSubTab={subTab}
-        onSubTabChange={(k) => setSubTab(k as PlanSubTab)}
-        actions={
-          <>
-            <select
-              value={version?.version_id || ''}
-              onChange={(e) => setSelectedVersionId(e.target.value)}
-              className="aps-select min-w-[240px] max-w-[320px]"
-              aria-label="选择排产计划版本"
-            >
-              {versions.map((v) => (
-                <option key={v.version_id} value={v.version_id}>
-                  {v.is_published ? '【已发布】' : '【试算】'}
-                  {v.version_id} · {v.label}
-                </option>
-              ))}
-            </select>
-
-            {version && (
+      {!embedded && (
+        <PageHeader
+          title="排产计划"
+          subTabs={[
+            {
+              key: 'gantt',
+              label: '甘特图',
+              icon: <CalendarRange className="w-4 h-4" strokeWidth={1.5} />,
+            },
+            {
+              key: 'utilization',
+              label: '设备使用率',
+              icon: <LayoutGrid className="w-4 h-4" strokeWidth={1.5} />,
+            },
+            {
+              key: 'tasks',
+              label: '工序明细',
+              icon: <ListChecks className="w-4 h-4" strokeWidth={1.5} />,
+            },
+          ]}
+          activeSubTab={subTab}
+          onSubTabChange={(k) => setSubTab(k as PlanSubTab)}
+          actions={
+            version ? (
               <a
                 href={api.planExportUrl(version.version_id)}
                 className="inline-flex h-[38px] items-center gap-1.5 rounded-pill border border-hairline bg-canvas-card px-4 text-[14px] font-medium text-ink hover:bg-canvas-soft whitespace-nowrap transition-colors"
@@ -192,53 +185,28 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                 <Download className="w-4 h-4" strokeWidth={1.5} />
                 导出排产 Excel
               </a>
-            )}
+            ) : undefined
+          }
+        />
+      )}
 
-            <Button
-              variant="primary"
-              loading={dispatching}
-              disabled={!version || !version.is_published}
-              title={
-                version && !version.is_published
-                  ? '请先采纳发布该试算方案后再下发车间'
-                  : '将本版本工序任务一键下发车间执行'
-              }
-              onClick={handleDispatch}
-            >
-              <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
-              一键下发车间
-            </Button>
-          </>
-        }
-      />
-
-      {/* Light Version KPI Summary Strip */}
+      {/* 统一的计划快照 + 配置更新提醒 + 指标与规则状态条 */}
       {version && (
-        <div className="content-module flex flex-wrap items-center justify-between gap-3 py-3 px-5 text-[13px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={version.is_published ? 'success' : 'warning'}>
-              {version.is_published ? '已发布计划' : '未发布试算'}
-            </Badge>
-            <span className="font-medium text-ink tabular-nums">
-              {version.version_id} · {version.label}
-            </span>
-            <Badge variant={version.rules_enabled ? 'navy' : 'neutral'}>
-              {strategyModeLabel(version.strategy_mode)} ·{' '}
-              {version.rules_enabled ? '含非标规则' : '纯 Layer 1'}
-            </Badge>
-          </div>
-          <div className="flex flex-wrap items-center gap-5 text-body-mid tabular-nums">
-            <span>
-              准交率 <strong className="font-medium text-ink">{version.summary_kpi.on_time_rate}%</strong>
-            </span>
-            <span>
-              平均利用率 <strong className="font-medium text-ink">{version.summary_kpi.avg_utilization}%</strong>
-            </span>
-            <span>
-              总换模 <strong className="font-medium text-ink">{formatMinutes(version.summary_kpi.total_changeover_min)}</strong>
-            </span>
-          </div>
-        </div>
+        <RuleVerificationReceipt
+          version={version}
+          versions={versions}
+          onSelectVersion={setVersionId}
+          dataDirty={dataDirty}
+          dirtyReason={dirtyReason}
+          currentStrategyMode={currentStrategyMode}
+          scheduling={scheduling}
+          publishing={publishing}
+          onTriggerSchedule={onTriggerSchedule}
+          onPublishDraft={handlePublish}
+          onBackToActive={() => setVersionId('active')}
+          onGoPendingConfirm={onGoPendingConfirm}
+          onGoRulesConfig={() => onNavigate('rules', 'rules')}
+        />
       )}
 
       {/* Main Content Surface */}
@@ -254,27 +222,57 @@ export const PlanPage: React.FC<PlanPageProps> = ({
             activeKey={ganttView}
             onChange={(k) => setGanttView(k as 'machine' | 'order')}
             rightExtra={
-              <div className="flex flex-wrap items-center gap-4 text-[12px] text-body-mid">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-5 rounded-[4px] bg-primary" />
-                  正常加工
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-5 rounded-[4px] bg-primary-dark" />
-                  已开工锁定
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-5 rounded-[4px] bg-sunset-soft border border-sunset" />
-                  换模准备
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-5 rounded-[4px] bg-danger-soft border border-danger" />
-                  逾期 / 异常
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-3 w-5 rounded-[4px] bg-canvas-mid" />
-                  非班次 / 保养带
-                </span>
+              <div className="flex flex-wrap items-center gap-3 text-[12px] text-body-mid">
+                {/* 3-level time axis zoom switcher */}
+                <div
+                  role="group"
+                  aria-label="甘特图时间轴缩放"
+                  className="inline-flex h-[28px] items-center rounded-pill border border-hairline bg-canvas-soft p-0.5 text-[12px]"
+                >
+                  {ZOOM_OPTIONS.map((opt) => {
+                    const active = ganttZoom === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setGanttZoom(opt.key)}
+                        className={`inline-flex h-[22px] items-center rounded-pill px-2.5 font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-canvas-card text-primary border border-hairline/80'
+                            : 'text-body-mid hover:text-ink border border-transparent'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="h-4 w-px bg-hairline hidden md:inline-block" />
+
+                {/* Clean flat legend */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-4 rounded-[4px] bg-primary" />
+                    正常加工
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-4 rounded-[4px] bg-primary-dark" />
+                    已锁定
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-4 rounded-[4px] bg-sunset-soft border border-sunset" />
+                    换模
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-4 rounded-[4px] bg-danger-soft border border-danger" />
+                    逾期 / 异常
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-4 rounded-[4px] bg-canvas-mid" />
+                    非班次 / 保养
+                  </span>
+                </div>
               </div>
             }
           />
@@ -284,6 +282,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
             machines={detail.machines}
             tasks={detail.tasks}
             viewMode={ganttView}
+            zoom={ganttZoom}
             selectedTaskId={selectedTask?.id}
             onSelectTask={setSelectedTask}
           />
@@ -312,7 +311,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-canvas-soft text-[12px] text-body-mid border-y border-hairline">
@@ -398,7 +397,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-canvas-soft text-[12px] text-body-mid border-y border-hairline">
@@ -424,7 +423,9 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                         <div className="font-medium text-ink tabular-nums">
                           {t.order_id} · #{t.seq} {t.op_name}
                         </div>
-                        <div className="text-[12px] text-body-mid">{t.customer_name}</div>
+                        <div className="text-[12px] text-body-mid">
+                          {t.product_name} · {t.customer_name}
+                        </div>
                       </td>
                       <td className="px-3 py-2 text-body">
                         {t.machine_code} {t.machine_name.replace(t.machine_code, '').trim()}
@@ -480,10 +481,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
       <TaskTraceDrawer
         task={selectedTask}
         onClose={() => setSelectedTask(null)}
-        onGoExecution={() => {
-          setSelectedTask(null);
-          onNavigate('execution');
-        }}
       />
     </div>
   );

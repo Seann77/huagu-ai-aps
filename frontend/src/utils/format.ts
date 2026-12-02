@@ -52,6 +52,25 @@ export function strategyModeLabel(mode?: string): string {
   }
 }
 
+export function formatPlanVersionOption(v: {
+  version_id: string;
+  strategy_mode?: string;
+  scene_type?: string;
+  is_published?: boolean;
+}): string {
+  const mode = strategyModeLabel(v.strategy_mode);
+  const sceneTag =
+    v.scene_type === 'RUSH_NORMAL'
+      ? ' · 常规插单'
+      : v.scene_type === 'RUSH_RESCUE'
+      ? ' · 救火插单'
+      : v.scene_type === 'RESCHEDULE'
+      ? ' · 动态重排'
+      : '';
+  const statusTag = v.is_published ? '（生效）' : '（试算）';
+  return `${v.version_id} · ${mode}${sceneTag}${statusTag}`;
+}
+
 export function orderStatusMeta(status: string): {
   label: string;
   variant: 'navy' | 'success' | 'warning' | 'danger' | 'neutral' | 'sunset';
@@ -96,15 +115,17 @@ export function execStatusMeta(status: string): {
 
 export function ruleCategoryMeta(category: string): {
   label: string;
-  variant: 'warning' | 'danger' | 'navy' | 'neutral';
+  variant: 'warning' | 'danger' | 'navy' | 'neutral' | 'sunset';
 } {
   switch (category) {
     case 'pre_check':
-      return { label: '前置门禁', variant: 'warning' };
+      return { label: '需人工确认', variant: 'warning' };
     case 'hard_constraint':
       return { label: '硬约束', variant: 'danger' };
     case 'soft_preference':
       return { label: '软偏好', variant: 'navy' };
+    case 'priority':
+      return { label: '加急优先', variant: 'sunset' };
     default:
       return { label: category, variant: 'neutral' };
   }

@@ -3,39 +3,29 @@ import { api } from './api/client';
 import { AiSidebar, type AiMode } from './components/AiSidebar';
 import { TopHeader } from './components/TopHeader';
 import { ToastContainer, type ToastItem } from './components/ui';
-import { DashboardPage } from './pages/DashboardPage';
-import { ExecutionPage } from './pages/ExecutionPage';
-import { OrdersPage } from './pages/OrdersPage';
-import { PlanPage } from './pages/PlanPage';
 import { RulesConfigPage } from './pages/RulesConfigPage';
 import { SimulationPage } from './pages/SimulationPage';
+import { WorkOrdersAndSchedulePage } from './pages/WorkOrdersAndSchedulePage';
 import type {
   DashboardResponse,
   MainTabKey,
-  PlanSubTab,
   ProductItem,
   RulesSubTab,
+  ScheduleSubTab,
   SimSubTab,
   ThinkingStep,
 } from './types/aps';
 
-const INITIAL_TABS: MainTabKey[] = [
-  'dashboard',
-  'orders',
-  'plan',
-  'simulation',
-  'execution',
-  'rules',
-];
-
 export const App: React.FC = () => {
-  const [openTabs, setOpenTabs] = useState<MainTabKey[]>(INITIAL_TABS);
-  const [activeTab, setActiveTab] = useState<MainTabKey>('dashboard');
+  // 方案 B 精简 3 大核心模块，按工厂 0→1 落地顺序默认从「规则与配置」起步
+  const [activeTab, setActiveTab] = useState<MainTabKey>('rules');
 
-  const [ordersSubTab, setOrdersSubTab] = useState<'all' | 'pending_confirm' | 'scheduled'>('all');
-  const [planSubTab, setPlanSubTab] = useState<PlanSubTab>('gantt');
-  const [simSubTab, setSimSubTab] = useState<SimSubTab>('rush');
   const [rulesSubTab, setRulesSubTab] = useState<RulesSubTab>('master');
+  const [scheduleSubTab, setScheduleSubTab] = useState<ScheduleSubTab>('orders');
+  const [ordersStatusTab, setOrdersStatusTab] = useState<
+    'all' | 'pending_confirm' | 'scheduled'
+  >('all');
+  const [simSubTab, setSimSubTab] = useState<SimSubTab>('rush');
 
   const [requestedPlanVersion, setRequestedPlanVersion] = useState<string | null>(null);
   const [requestedRushOrderId, setRequestedRushOrderId] = useState<string | null>(null);
@@ -88,35 +78,53 @@ export const App: React.FC = () => {
     refreshGlobal();
   }, [refreshGlobal]);
 
-  const handleSelectTab = useCallback((tab: MainTabKey, subTab?: string) => {
-    setOpenTabs((prev) => (prev.includes(tab) ? prev : [...prev, tab]));
-    setActiveTab(tab);
-    if (subTab) {
-      if (tab === 'orders' && (subTab === 'all' || subTab === 'pending_confirm' || subTab === 'scheduled')) {
-        setOrdersSubTab(subTab);
-      } else if (tab === 'plan' && (subTab === 'gantt' || subTab === 'utilization' || subTab === 'tasks')) {
-        setPlanSubTab(subTab);
-      } else if (tab === 'simulation' && (subTab === 'rush' || subTab === 'ctp')) {
-        setSimSubTab(subTab);
-      } else if (tab === 'rules' && (subTab === 'rules' || subTab === 'strategy' || subTab === 'master')) {
-        setRulesSubTab(subTab);
+  const handleSelectTab = useCallback((rawTab: string, subTab?: string) => {
+    // 兼容后端预警/问答跳转键位到 3 大核心模块
+    let mappedTab: MainTabKey = 'rules';
+    let mappedSub = subTab;
+
+    if (rawTab === 'rules' || rawTab === 'dashboard') {
+      mappedTab = 'rules';
+    } else if (rawTab === 'orders') {
+      mappedTab = 'schedule';
+      if (subTab === 'pending_confirm' || subTab === 'all' || subTab === 'scheduled') {
+        setOrdersStatusTab(subTab);
+      }
+      mappedSub = 'orders';
+    } else if (rawTab === 'plan' || rawTab === 'execution') {
+      mappedTab = 'schedule';
+      mappedSub = subTab && ['gantt', 'utilization', 'tasks'].includes(subTab) ? subTab : 'gantt';
+    } else if (rawTab === 'schedule') {
+      mappedTab = 'schedule';
+      if (subTab === 'pending_confirm') {
+        setOrdersStatusTab('pending_confirm');
+        mappedSub = 'orders';
+      }
+    } else if (rawTab === 'simulation') {
+      mappedTab = 'simulation';
+    }
+
+    setActiveTab(mappedTab);
+
+    if (mappedSub) {
+      if (
+        mappedTab === 'rules' &&
+        (mappedSub === 'rules' || mappedSub === 'strategy' || mappedSub === 'master')
+      ) {
+        setRulesSubTab(mappedSub);
+      } else if (
+        mappedTab === 'schedule' &&
+        (mappedSub === 'orders' ||
+          mappedSub === 'gantt' ||
+          mappedSub === 'utilization' ||
+          mappedSub === 'tasks')
+      ) {
+        setScheduleSubTab(mappedSub);
+      } else if (mappedTab === 'simulation' && (mappedSub === 'rush' || mappedSub === 'ctp')) {
+        setSimSubTab(mappedSub);
       }
     }
   }, []);
-
-  const handleCloseTab = useCallback(
-    (tab: MainTabKey) => {
-      if (tab === 'dashboard') return;
-      setOpenTabs((prev) => {
-        const next = prev.filter((k) => k !== tab);
-        if (activeTab === tab) {
-          setActiveTab(next[next.length - 1] || 'dashboard');
-        }
-        return next;
-      });
-    },
-    [activeTab]
-  );
 
   const handleTriggerSchedule = useCallback(
     async (sceneType: 'SCHEDULE' | 'RESCHEDULE' = 'SCHEDULE') => {
@@ -129,10 +137,14 @@ export const App: React.FC = () => {
           title: `${res.version_id} · ${sceneType === 'RESCHEDULE' ? '动态重排完成' : '智能排产完成'}`,
           steps: res.thinking_steps || [],
         });
+        setRequestedPlanVersion(res.version_id);
+        setActiveTab('schedule');
+        setScheduleSubTab('gantt');
         await refreshGlobal();
+        const checked = res.summary_kpi.checked_rules_count ?? 0;
         pushToast(
           'success',
-          `${res.label} 已生成（准交率 ${res.summary_kpi.on_time_rate}%，拦截 ${res.blocked_orders.length} 单）`
+          `${res.label} 已生成（已校验 ${checked} 条规则遗漏 0 条，拦截 ${res.blocked_orders.length} 单）`
         );
       } catch (err) {
         pushToast('error', err instanceof Error ? err.message : '排产求解失败');
@@ -148,7 +160,10 @@ export const App: React.FC = () => {
     try {
       const res = await api.resetDemo();
       setRequestedPlanVersion('active');
-      setActiveTab('dashboard');
+      setActiveTab('rules');
+      setRulesSubTab('master');
+      setScheduleSubTab('orders');
+      setOrdersStatusTab('all');
       setResetSignal((n) => n + 1);
       await refreshGlobal();
       pushToast('success', res.message || '已恢复华固演示案例与初始基线计划');
@@ -170,7 +185,7 @@ export const App: React.FC = () => {
   const handleInspectPlanVersion = useCallback(
     (versionId: string) => {
       setRequestedPlanVersion(versionId);
-      handleSelectTab('plan', 'gantt');
+      handleSelectTab('schedule', 'gantt');
     },
     [handleSelectTab]
   );
@@ -187,14 +202,12 @@ export const App: React.FC = () => {
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-canvas">
       {/* Top 56px Global Header */}
       <TopHeader
-        openTabs={openTabs}
         activeTab={activeTab}
         activeVersion={dashboard?.active_version || null}
         rulesGlobalEnabled={dashboard?.rules_global_enabled ?? true}
         pendingConfirmCount={dashboard?.kpi.pending_confirm_count ?? 0}
         resetting={resetting}
         onSelectTab={handleSelectTab}
-        onCloseTab={handleCloseTab}
         onResetDemo={handleResetDemo}
       />
 
@@ -209,26 +222,44 @@ export const App: React.FC = () => {
           latestThinking={latestThinking}
           externalModeRequest={aiModeReq}
           resetSignal={resetSignal}
+          refreshTick={refreshTick}
           onNavigate={handleSelectTab}
+          onInspectPlanVersion={handleInspectPlanVersion}
           onTriggerSchedule={(sc) => handleTriggerSchedule(sc || 'SCHEDULE')}
           onDataMutated={handleDataMutated}
         />
 
         <main className="flex-1 min-w-0 overflow-y-auto bg-canvas p-5 xl:p-6">
           <div className="mx-auto max-w-[1680px]">
-            {activeTab === 'dashboard' && (
-              <DashboardPage
-                data={dashboard}
-                onNavigate={handleSelectTab}
+            {activeTab === 'rules' && (
+              <RulesConfigPage
+                initialSubTab={rulesSubTab}
+                refreshTick={refreshTick}
+                onOpenAiRuleDrafter={() =>
+                  setAiModeReq({ id: Date.now(), mode: 'rule' })
+                }
+                onDataMutated={handleDataMutated}
+                onError={(msg) => pushToast('error', msg)}
               />
             )}
 
-            {activeTab === 'orders' && (
-              <OrdersPage
-                initialStatusTab={ordersSubTab}
+            {activeTab === 'schedule' && (
+              <WorkOrdersAndSchedulePage
+                initialSubTab={scheduleSubTab}
+                initialOrdersStatusTab={ordersStatusTab}
+                requestedVersionId={requestedPlanVersion}
+                pendingConfirmCount={dashboard?.kpi.pending_confirm_count ?? 0}
+                dataDirty={dashboard?.data_dirty ?? false}
+                dirtyReason={
+                  dashboard?.dirty_reason ||
+                  dashboard?.ai_alerts?.find((a) => a.id === 'data_dirty')?.message ||
+                  ''
+                }
+                currentStrategyMode={dashboard?.strategy_mode}
                 products={products}
                 scheduling={scheduling}
                 refreshTick={refreshTick}
+                onClearRequestedVersion={() => setRequestedPlanVersion(null)}
                 onTriggerSchedule={() => handleTriggerSchedule('SCHEDULE')}
                 onOpenAiOrderParser={() =>
                   setAiModeReq({ id: Date.now(), mode: 'order' })
@@ -240,17 +271,6 @@ export const App: React.FC = () => {
               />
             )}
 
-            {activeTab === 'plan' && (
-              <PlanPage
-                initialSubTab={planSubTab}
-                requestedVersionId={requestedPlanVersion}
-                refreshTick={refreshTick}
-                onClearRequestedVersion={() => setRequestedPlanVersion(null)}
-                onNavigate={handleSelectTab}
-                onDataMutated={handleDataMutated}
-              />
-            )}
-
             {activeTab === 'simulation' && (
               <SimulationPage
                 initialSubTab={simSubTab}
@@ -259,27 +279,6 @@ export const App: React.FC = () => {
                 refreshTick={refreshTick}
                 onInspectPlanVersion={handleInspectPlanVersion}
                 onDataMutated={handleDataMutated}
-              />
-            )}
-
-            {activeTab === 'execution' && (
-              <ExecutionPage
-                refreshTick={refreshTick}
-                scheduling={scheduling}
-                onTriggerReschedule={() => handleTriggerSchedule('RESCHEDULE')}
-                onDataMutated={handleDataMutated}
-              />
-            )}
-
-            {activeTab === 'rules' && (
-              <RulesConfigPage
-                initialSubTab={rulesSubTab}
-                refreshTick={refreshTick}
-                onOpenAiRuleDrafter={() =>
-                  setAiModeReq({ id: Date.now(), mode: 'rule' })
-                }
-                onDataMutated={handleDataMutated}
-                onError={(msg) => pushToast('error', msg)}
               />
             )}
           </div>

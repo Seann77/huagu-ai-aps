@@ -232,6 +232,10 @@ def test_empty_rules_init_and_full_closed_loop(client: TestClient):
     assert r.status_code == 200
 
     sched_l2_after = client.post("/api/v1/plans/schedule", json={"publish": True}).json()
+    assert sched_l2_after["summary_kpi"]["enabled_rules_count"] == 3
+    assert sched_l2_after["summary_kpi"]["checked_rules_count"] == 3
+    assert sched_l2_after["summary_kpi"]["missed_rules_count"] == 0
+    assert sched_l2_after["summary_kpi"]["hard_constraint_hit_count"] >= 2
     plan_l2 = client.get(f"/api/v1/plans/{sched_l2_after['version_id']}").json()
     new_cold = [t for t in plan_l2["tasks"] if t["order_id"] == new_oid and t["seq"] == 10]
     assert len(new_cold) == 1
@@ -247,7 +251,7 @@ def test_empty_rules_init_and_full_closed_loop(client: TestClient):
     )
     assert r_rush.status_code == 200
     rush_data = r_rush.json()
-    assert client.post(f"/api/v1/plans/{rush_data['rescue']['version_id']}/publish").status_code == 200
+    assert client.post(f"/api/v1/plans/{rush_data['plan']['version_id']}/publish").status_code == 200
 
     r_ctp = client.post(
         "/api/v1/plans/ctp",
@@ -328,3 +332,97 @@ def test_empty_rules_init_and_full_closed_loop(client: TestClient):
     r_reset = client.post("/api/v1/demo/reset")
     assert r_reset.status_code == 200 and r_reset.json()["version_id"] == "V1.0"
     assert client.get("/api/v1/rules").json()["rules"] == []
+
+
+def test_ai_copilot_routing_tools_and_memory(client: TestClient):
+    # 1. 统一自然语言入口：微信急单清洗 + 人工修正沉淀 + 下次自动命中经验
+    raw_order_1 = "温州瑞立急单：M10法兰螺栓1800件，12月2日下午5点前要货，加急安排"
+    r1 = client.post("/api/v1/agent/chat", json={"text": raw_order_1})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["intent"] == "parse_order"
+    assert d1["draft_order"]["customer_name"] == "温州瑞立"
+    assert len(d1["tool_steps"]) >= 2
+
+    # 模拟计划员把温州瑞立人工修正为 VIP 并补了标签「防松涂层」
+    final_order = dict(d1["draft_order"])
+    final_order["customer_level"] = "VIP"
+    final_order["tags"] = list(final_order["tags"]) + ["防松涂层"]
+    r_fb = client.post(
+        "/api/v1/agent/feedback",
+        json={
+            "raw_text": raw_order_1,
+            "ai_draft": d1["draft_order"],
+            "final_order": final_order,
+            "order_id": "WO-2611-009",
+        },
+    )
+    assert r_fb.status_code == 200 and r_fb.json()["learned"] is True
+
+    st = client.get("/api/v1/agent/status").json()
+    assert st["memory_stats"]["feedback_count"] == 1
+    assert st["memory_stats"]["customer_pref_count"] >= 1
+
+    # 再次收到温州瑞立微信文本，应自动命中历史沉淀经验（VIP + 防松涂层）
+    r2 = client.post("/api/v1/agent/chat", json={"text": "温州瑞立又来急单：2500件螺栓后天下班前交货"})
+    assert r2.status_code == 200
+    draft2 = r2.json()["draft_order"]
+    assert draft2["customer_level"] == "VIP"
+    assert "防松涂层" in draft2["tags"]
+    assert len(draft2["memory_hits"]) >= 1
+
+    # 2. 统一自然语言入口：口述规则入库 + 第二条同工序规则冲突预检
+    r_rule1 = client.post(
+        "/api/v1/agent/chat",
+        json={"text": "以后带防松涂层的出口欧盟订单，冷镦成型只能使用H2机台"},
+    )
+    assert r_rule1.status_code == 200 and r_rule1.json()["intent"] == "draft_rule"
+    dr1 = r_rule1.json()["draft_rule"]
+    assert client.post(
+        "/api/v1/rules",
+        json={
+            "rule_code": dr1["rule_code"],
+            "name": dr1["name"],
+            "category": dr1["category"],
+            "template_type": dr1["template_type"],
+            "condition": dr1["condition"],
+            "action": dr1["action"],
+            "description": dr1["description"],
+            "new_tags": dr1["new_tags"],
+        },
+    ).status_code == 200
+
+    r_rule2 = client.post(
+        "/api/v1/agent/chat",
+        json={"text": "以后出口欧盟订单冷镦成型禁止用H2机台"},
+    )
+    assert r_rule2.status_code == 200 and r_rule2.json()["intent"] == "draft_rule"
+    assert len(r_rule2.json()["draft_rule"]["conflicts"]) >= 1
+
+    # 3. 统一自然语言入口：问新单交期 → 自动调用确定性 CTP 求解器
+    r_ctp = client.post(
+        "/api/v1/agent/chat",
+        json={"text": "乐清正泰想新加3000件M14不锈钢螺柱，12月3号下午5点前能不能交货？"},
+    )
+    assert r_ctp.status_code == 200
+    d_ctp = r_ctp.json()
+    assert d_ctp["intent"] == "ctp_simulate"
+    assert d_ctp["ctp_result"]["conservative"]["promised_delivery_date"]
+    assert d_ctp["ctp_result"]["aggressive"]["promised_delivery_date"]
+
+    # 4. 统一自然语言入口：问紧急插单影响 → 自动调用确定性插单求解器
+    r_rush = client.post(
+        "/api/v1/agent/chat",
+        json={"text": "如果把 WO-2611-004 提前到明天下午3点交货，紧急插单会影响哪些老单？"},
+    )
+    assert r_rush.status_code == 200
+    d_rush = r_rush.json()
+    assert d_rush["intent"] == "rush_simulate"
+    assert d_rush["rush_result"]["order_id"] == "WO-2611-004"
+    assert d_rush["rush_result"]["plan"]["version_id"]
+
+    # 5. 统一自然语言入口：排产风险体检
+    r_diag = client.post("/api/v1/agent/chat", json={"text": "帮我做一次当前排产风险体检"})
+    assert r_diag.status_code == 200
+    assert r_diag.json()["intent"] == "risk_diagnose"
+    assert "排产风险体检" in r_diag.json()["answer"]

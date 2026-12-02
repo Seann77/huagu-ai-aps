@@ -14,6 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { DateTimeInput } from '../components/DateTimeInput';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import {
   Badge,
@@ -203,14 +204,12 @@ const STANDARD_OPS = [
   '计数包装',
 ];
 
-type RuleCategoryType = 'pre_check' | 'hard_constraint' | 'soft_preference';
+type RuleCategoryType = 'pre_check' | 'hard_constraint';
 type RuleTemplateType =
   | 'manual_confirm_block'
-  | 'manual_checklist'
   | 'machine_restrict'
   | 'no_cross_shift'
-  | 'conditional_skip_or_setup'
-  | 'objective_weight';
+  | 'conditional_skip_or_setup';
 
 const RULE_TEMPLATES: {
   value: RuleTemplateType;
@@ -220,15 +219,9 @@ const RULE_TEMPLATES: {
 }[] = [
   {
     value: 'manual_confirm_block',
-    label: '人工确认门禁阻断',
+    label: '需人工确认',
     category: 'pre_check',
-    hint: '满足条件（如非标件图号未确认）时拦入「待确认」，人工放行后入排',
-  },
-  {
-    value: 'manual_checklist',
-    label: '排产前人工核查清单',
-    category: 'pre_check',
-    hint: '老模具或特殊工艺件排产前触发人工核查提醒',
+    hint: '满足条件时先拦入「待确认」，人工确认放行后再排产',
   },
   {
     value: 'machine_restrict',
@@ -248,12 +241,6 @@ const RULE_TEMPLATES: {
     category: 'hard_constraint',
     hint: '按特征自动跳过指定工序，或叠加额外清机换模分钟数',
   },
-  {
-    value: 'objective_weight',
-    label: '交期与优先级权重',
-    category: 'soft_preference',
-    hint: '提高重点客户或关键标签工单的延期惩罚权重',
-  },
 ];
 
 interface RuleFormState {
@@ -261,12 +248,7 @@ interface RuleFormState {
   category: RuleCategoryType;
   template_type: RuleTemplateType;
   tagsText: string;
-  isNonStandard: boolean;
-  drawingUnconfirmed: boolean;
-  checklistUnconfirmed: boolean;
-  crossStainless: boolean;
   opName: string;
-  customerLevel: string;
   // action fields
   blockReason: string;
   restrictMode: 'allowed' | 'forbidden';
@@ -275,8 +257,6 @@ interface RuleFormState {
   skipOrSetupMode: 'skip' | 'setup';
   skipOpName: string;
   extraChangeoverMin: number;
-  tardinessMultiplier: number;
-  sameMoldBonus: number;
   description: string;
 }
 
@@ -285,12 +265,7 @@ const DEFAULT_RULE_FORM: RuleFormState = {
   category: 'pre_check',
   template_type: 'manual_confirm_block',
   tagsText: '',
-  isNonStandard: true,
-  drawingUnconfirmed: true,
-  checklistUnconfirmed: false,
-  crossStainless: false,
   opName: '',
-  customerLevel: '',
   blockReason: '非标定制件图号尚未确认，需工艺签认后再放行排产',
   restrictMode: 'allowed',
   machineCodes: [],
@@ -298,8 +273,6 @@ const DEFAULT_RULE_FORM: RuleFormState = {
   skipOrSetupMode: 'skip',
   skipOpName: '热处理调质',
   extraChangeoverMin: 25,
-  tardinessMultiplier: 2.5,
-  sameMoldBonus: 15,
   description: '',
 };
 
@@ -309,18 +282,27 @@ function ruleItemToForm(rule: RuleItem): RuleFormState {
   const tagsAny = Array.isArray(cond.tags_any) ? (cond.tags_any as string[]) : [];
   const tagsAll = Array.isArray(cond.tags_all) ? (cond.tags_all as string[]) : [];
   const mergedTags = Array.from(new Set([...tagsAny, ...tagsAll]));
+  if (cond.is_non_standard === true && !mergedTags.includes('非标')) {
+    mergedTags.unshift('非标');
+  }
+  if (cond.material_cross_stainless && !mergedTags.includes('不锈钢')) {
+    mergedTags.push('不锈钢');
+  }
 
   const allowed = Array.isArray(act.allowed_machines) ? (act.allowed_machines as string[]) : [];
   const forbidden = Array.isArray(act.forbidden_machines) ? (act.forbidden_machines as string[]) : [];
-  const restrictMode: 'allowed' | 'forbidden' = forbidden.length > 0 && allowed.length === 0 ? 'forbidden' : 'allowed';
+  const restrictMode: 'allowed' | 'forbidden' =
+    forbidden.length > 0 && allowed.length === 0 ? 'forbidden' : 'allowed';
   const skipOrSetupMode: 'skip' | 'setup' = act.extra_changeover_min ? 'setup' : 'skip';
 
   const cat: RuleCategoryType =
-    rule.category === 'pre_check' || rule.category === 'hard_constraint' || rule.category === 'soft_preference'
-      ? rule.category
-      : 'hard_constraint';
-  const tpl: RuleTemplateType = RULE_TEMPLATES.some((t) => t.value === rule.template_type)
-    ? (rule.template_type as RuleTemplateType)
+    rule.category === 'pre_check' ? 'pre_check' : 'hard_constraint';
+  const mappedTemplate =
+    rule.template_type === 'manual_checklist' ? 'manual_confirm_block' : rule.template_type;
+  const tpl: RuleTemplateType = RULE_TEMPLATES.some(
+    (t) => t.value === mappedTemplate && t.category === cat
+  )
+    ? (mappedTemplate as RuleTemplateType)
     : RULE_TEMPLATES.find((t) => t.category === cat)?.value || 'machine_restrict';
 
   return {
@@ -328,12 +310,7 @@ function ruleItemToForm(rule: RuleItem): RuleFormState {
     category: cat,
     template_type: tpl,
     tagsText: mergedTags.join(', '),
-    isNonStandard: cond.is_non_standard === true,
-    drawingUnconfirmed: cond.drawing_confirmed === false,
-    checklistUnconfirmed: cond.checklist_confirmed === false,
-    crossStainless: Boolean(cond.material_cross_stainless),
     opName: typeof cond.op_name === 'string' ? cond.op_name : '',
-    customerLevel: typeof cond.customer_level === 'string' ? cond.customer_level : '',
     blockReason:
       typeof act.block_reason === 'string'
         ? act.block_reason
@@ -347,8 +324,6 @@ function ruleItemToForm(rule: RuleItem): RuleFormState {
     skipOrSetupMode,
     skipOpName: typeof act.skip_op_name === 'string' ? act.skip_op_name : '热处理调质',
     extraChangeoverMin: Number(act.extra_changeover_min) || 25,
-    tardinessMultiplier: Number(act.tardiness_multiplier) || 2.5,
-    sameMoldBonus: Number(act.same_mold_bonus) || 15,
     description: rule.description || '',
   };
 }
@@ -372,29 +347,14 @@ function buildRulePayload(form: RuleFormState): {
   );
   const condition: Record<string, unknown> = {};
   if (tags.length > 0) condition.tags_any = tags;
-  if (form.isNonStandard) condition.is_non_standard = true;
-  if (form.template_type === 'manual_confirm_block' && form.drawingUnconfirmed) {
-    condition.drawing_confirmed = false;
-  }
-  if (form.template_type === 'manual_checklist' && form.checklistUnconfirmed) {
-    condition.checklist_confirmed = false;
-  }
-  if (form.template_type === 'conditional_skip_or_setup' && form.crossStainless) {
-    condition.material_cross_stainless = true;
-  }
-  if (form.opName.trim()) {
+  if (form.category === 'hard_constraint' && form.opName.trim()) {
     condition.op_name = form.opName.trim();
-  } else if (form.template_type === 'no_cross_shift') {
-    condition.op_name = '热处理调质';
-  }
-  if (form.customerLevel) {
-    condition.customer_level = form.customerLevel;
   }
 
   let action: Record<string, unknown> = {};
-  if (form.template_type === 'manual_confirm_block' || form.template_type === 'manual_checklist') {
+  if (form.category === 'pre_check') {
     action = {
-      block_reason: form.blockReason.trim() || '命中前置门禁，需人工确认后放行排产',
+      block_reason: form.blockReason.trim() || '满足条件需人工确认，放行后再排产',
     };
   } else if (form.template_type === 'machine_restrict') {
     const codes = form.machineCodes.filter(Boolean);
@@ -416,7 +376,7 @@ function buildRulePayload(form: RuleFormState): {
         form.noCrossShiftReason.trim() ||
         `${condition.op_name || '指定工序'}禁止跨班中断，需完整落入单班次窗`,
     };
-  } else if (form.template_type === 'conditional_skip_or_setup') {
+  } else {
     if (form.skipOrSetupMode === 'setup') {
       const mins = Math.max(1, Number(form.extraChangeoverMin) || 25);
       action = {
@@ -430,14 +390,6 @@ function buildRulePayload(form: RuleFormState): {
         reason: `满足条件时自动跳过「${skipOp}」工序`,
       };
     }
-  } else {
-    const mult = Math.max(1, Number(form.tardinessMultiplier) || 2.0);
-    const bonus = Math.max(0, Number(form.sameMoldBonus) || 0);
-    action = {
-      tardiness_multiplier: mult,
-      same_mold_bonus: bonus,
-      reason: `优先级加权：延期惩罚 ×${mult}${bonus > 0 ? `，同模具连排加分 +${bonus}` : ''}`,
-    };
   }
 
   return {
@@ -606,8 +558,8 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
       await api.patchRules({ global_enabled: enabled });
       await onDataMutated(
         enabled
-          ? '已开启「非标规则库」（Layer 2），前往生产工单点击立即排产即可生效'
-          : '已关闭「非标规则库」，当前切换至纯 Layer 1 基础排产模式'
+          ? '已开启非标规则库，前往生产工单重新排产即可生效'
+          : '已关闭非标规则库，已切换回基础排产模式'
       );
     } catch (err) {
       onError(err instanceof Error ? err.message : '切换开关失败');
@@ -663,6 +615,22 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
   const handleSubmitRule = async () => {
     if (!ruleForm.name.trim()) {
       onError('请填写规则名称');
+      return;
+    }
+    const parsedTags = ruleForm.tagsText
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ruleForm.category === 'pre_check' && parsedTags.length === 0) {
+      onError('请至少选择或输入 1 个特征标签');
+      return;
+    }
+    if (
+      ruleForm.category === 'hard_constraint' &&
+      parsedTags.length === 0 &&
+      !ruleForm.opName.trim()
+    ) {
+      onError('请至少选择特征标签或适用工序');
       return;
     }
     if (ruleForm.template_type === 'machine_restrict' && ruleForm.machineCodes.length === 0) {
@@ -1073,7 +1041,7 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
     <div className="space-y-4">
       <PageHeader
         title="规则与配置"
-        subtitle="管理 Layer 1 工厂基础主数据、排产策略与 Layer 2 非标规则库"
+        subtitle="管理工厂基础数据、排产策略与非标规则库"
         subTabs={[
           {
             key: 'master',
@@ -1109,7 +1077,7 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
             <>
               <Button variant="outline" onClick={onOpenAiRuleDrafter}>
                 <Sparkles className="w-3.5 h-3.5" strokeWidth={1.5} />
-                + AI 口述新增规则
+                AI 口述新增规则
               </Button>
               <Button variant="primary" onClick={openCreateRuleModal}>
                 <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
@@ -1134,7 +1102,7 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
             onChange={(k) => setMasterTab(k as MasterSubTab)}
           />
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             {masterTab === 'machines' && (
               <table className="w-full border-collapse text-left text-[13px]">
                 <thead>
@@ -1652,6 +1620,16 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
             })}
           </div>
 
+          {/* 工单优先级排单逻辑说明 */}
+          <div className="rounded-sm border border-hairline bg-canvas-card px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            <div className="flex items-center gap-2 text-ink">
+              <Badge variant="sunset">加急优先排产</Badge>
+              <span>
+                标记为「加急」的工单，在保护已开工任务的前提下优先于普通工单分配机台、尽早排产完工；多张加急单之间仍按上方所选排产策略排序，并在甘特图与溯源抽屉中白盒展示。
+              </span>
+            </div>
+          </div>
+
           {/* 2. 排产业务选项（4 个可切换开关） */}
           <div className="content-module space-y-3">
             <div>
@@ -1701,62 +1679,25 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
         </div>
       )}
 
-      {/* Sub-Tab 3: Layer 2 专属规则库 */}
+      {/* Sub-Tab 3: 非标规则库 */}
       {subTab === 'rules' && (
         <div className="space-y-4">
-          {/* Prominent Global Switch Bar */}
-          <div
-            className={`content-module flex flex-wrap items-center justify-between gap-4 border ${
-              globalEnabled
-                ? 'border-primary/40 bg-primary-soft/40'
-                : 'border-hairline bg-canvas-card'
-            }`}
-          >
-            <div className="flex items-start gap-3">
-              <span
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-sm ${
-                  globalEnabled
-                    ? 'bg-primary text-white'
-                    : 'bg-canvas-mid text-body-mid'
-                }`}
-              >
-                <ShieldCheck className="w-5 h-5" strokeWidth={1.5} />
-              </span>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-[16px] font-medium text-ink">
-                    非标规则库（Layer 2）全局开关
-                  </h2>
-                  <Badge variant={globalEnabled ? 'success' : 'neutral'}>
-                    {globalEnabled ? '当前已开启' : '当前已关闭'}
-                  </Badge>
-                </div>
-                <p className="mt-1 text-[13px] text-body">
-                  {globalEnabled
-                    ? '已叠加非标前置门禁、限定机台、热处理不跨班与特殊换型约束，100% 确定性防失忆。'
-                    : '已退回纯 Layer 1 标准基础排产模式，仅依据工厂基础数据与排产策略进行排程。'}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 rounded-pill border border-hairline bg-canvas-card px-3.5 py-2">
-              <span className="text-[13px] font-medium text-ink">
-                {globalEnabled ? '开启规则库' : '关闭规则库'}
-              </span>
-              <Switch
-                checked={globalEnabled}
-                onChange={handleToggleGlobalRules}
-                ariaLabel="非标规则库全局开关"
-              />
-            </div>
-          </div>
-
           {/* Rules List or Empty State */}
           <div className="content-module space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-[15px] font-medium text-ink">
-                结构化规则清单（共 {rulesList.length} 条）
+                非标规则清单（共 {rulesList.length} 条）
               </h3>
+              <div className="inline-flex items-center gap-2">
+                <span className="text-[13px] text-body-mid">
+                  {globalEnabled ? '规则库开启' : '规则库关闭'}
+                </span>
+                <Switch
+                  checked={globalEnabled}
+                  onChange={handleToggleGlobalRules}
+                  ariaLabel="非标规则库开关"
+                />
+              </div>
             </div>
 
             {rulesList.length === 0 ? (
@@ -1764,11 +1705,9 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-primary">
                   <ShieldCheck className="w-6 h-6" strokeWidth={1.5} />
                 </div>
-                <h4 className="mt-3.5 text-[15px] font-medium text-ink">
-                  尚未配置非标规则
-                </h4>
-                <p className="mx-auto mt-1.5 max-w-[460px] text-[13px] leading-5 text-body-mid">
-                  当前未配置任何 Layer 2 非标规则，系统正运行纯 Layer 1 基础排产（依据机台产能、标准工艺路线、换型矩阵与排产策略计算）。您可随时手动新增结构化规则，或在左侧通过 AI 口述经验生成规则草稿。
+                <h4 className="mt-3.5 text-[15px] font-medium text-ink">暂无非标规则</h4>
+                <p className="mx-auto mt-1.5 max-w-[440px] text-[13px] leading-5 text-body-mid">
+                  可通过手动新增或 AI 口述，补充限定机台、特殊工艺或需人工确认的规则。
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <Button variant="primary" onClick={openCreateRuleModal}>
@@ -1777,12 +1716,12 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                   </Button>
                   <Button variant="outline" onClick={onOpenAiRuleDrafter}>
                     <Sparkles className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    + AI 口述新增规则
+                    AI 口述新增规则
                   </Button>
                 </div>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto overflow-y-hidden">
                 <table className="w-full border-collapse text-left">
                   <thead>
                     <tr className="bg-canvas-soft text-[12px] text-body-mid border-y border-hairline">
@@ -2172,29 +2111,31 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                     key={idx}
                     className="grid grid-cols-[1fr_1fr_1fr_auto] items-center gap-2"
                   >
-                    <input
+                    <DateTimeInput
+                      size="sm"
                       value={w.start}
                       placeholder="2026-12-01 08:00"
-                      onChange={(e) => {
-                        const next = machineForm.unavailable_windows.map((item, i) =>
-                          i === idx ? { ...item, start: e.target.value } : item
+                      onChange={(next) => {
+                        const nextList = machineForm.unavailable_windows.map((item, i) =>
+                          i === idx ? { ...item, start: next } : item
                         );
-                        setMachineForm({ ...machineForm, unavailable_windows: next });
+                        setMachineForm({ ...machineForm, unavailable_windows: nextList });
                       }}
-                      className="aps-input min-h-[34px] py-1 px-2.5 text-[12px] tabular-nums bg-canvas-card"
-                      aria-label="保养开始时间"
+                      className="bg-canvas-card"
+                      ariaLabel="保养开始时间"
                     />
-                    <input
+                    <DateTimeInput
+                      size="sm"
                       value={w.end}
                       placeholder="2026-12-01 12:00"
-                      onChange={(e) => {
-                        const next = machineForm.unavailable_windows.map((item, i) =>
-                          i === idx ? { ...item, end: e.target.value } : item
+                      onChange={(next) => {
+                        const nextList = machineForm.unavailable_windows.map((item, i) =>
+                          i === idx ? { ...item, end: next } : item
                         );
-                        setMachineForm({ ...machineForm, unavailable_windows: next });
+                        setMachineForm({ ...machineForm, unavailable_windows: nextList });
                       }}
-                      className="aps-input min-h-[34px] py-1 px-2.5 text-[12px] tabular-nums bg-canvas-card"
-                      aria-label="保养结束时间"
+                      className="bg-canvas-card"
+                      ariaLabel="保养结束时间"
                     />
                     <input
                       value={w.reason}
@@ -2688,15 +2629,16 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="text-body-mid">预计到货日</span>
-              <input
+            <div className="block">
+              <span className="block text-body-mid mb-1">预计到货日</span>
+              <DateTimeInput
                 value={materialForm.eta_date}
-                placeholder="如 2026-12-01 12:00"
-                onChange={(e) => setMaterialForm({ ...materialForm, eta_date: e.target.value })}
-                className="aps-input mt-1 w-full tabular-nums"
+                placeholder="选择预计到货时间"
+                allowClear
+                onChange={(next) => setMaterialForm({ ...materialForm, eta_date: next })}
+                ariaLabel="预计到货日"
               />
-            </label>
+            </div>
             <label className="block">
               <span className="text-body-mid">采购提前期（天）</span>
               <input
@@ -2721,7 +2663,7 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
             ? `编辑非标规则 · ${ruleModal.editingCode}`
             : '手动新增非标规则'
         }
-        subtitle="配置 Layer 2 结构化触发条件与执行动作，保存后将持久化至 SQLite 规则库"
+        subtitle="配置触发条件与执行动作，保存后将在下次排产时自动生效"
         widthClass="w-[620px]"
         onClose={() => setRuleModal({ open: false, editingCode: null })}
         footer={
@@ -2758,20 +2700,19 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                 onChange={(e) => handleRuleCategoryChange(e.target.value as RuleCategoryType)}
                 className="aps-select mt-1 w-full"
               >
-                <option value="pre_check">前置门禁（pre_check）</option>
-                <option value="hard_constraint">硬约束（hard_constraint）</option>
-                <option value="soft_preference">软偏好（soft_preference）</option>
+                <option value="pre_check">需人工确认</option>
+                <option value="hard_constraint">硬约束</option>
               </select>
             </label>
 
             <label className="block">
-              <span className="text-body-mid">规则模板（6 类标准）</span>
+              <span className="text-body-mid">规则模板</span>
               <select
                 value={ruleForm.template_type}
                 onChange={(e) => handleRuleTemplateChange(e.target.value as RuleTemplateType)}
                 className="aps-select mt-1 w-full"
               >
-                {RULE_TEMPLATES.map((tpl) => (
+                {RULE_TEMPLATES.filter((tpl) => tpl.category === ruleForm.category).map((tpl) => (
                   <option key={tpl.value} value={tpl.value}>
                     {tpl.label}
                   </option>
@@ -2788,9 +2729,13 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
           <div className="sub-surface space-y-3">
             <div className="text-[13px] font-medium text-ink">触发条件</div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block sm:col-span-2">
-                <span className="text-body-mid">特征标签（逗号分隔，命中任一即触发）</span>
+            <div className="space-y-3">
+              <label className="block">
+                <span className="text-body-mid">
+                  {ruleForm.category === 'pre_check'
+                    ? '特征标签（逗号分隔，命中任一即触发）'
+                    : '特征标签（可选，命中任一即触发）'}
+                </span>
                 <input
                   value={ruleForm.tagsText}
                   placeholder="如 非标, 带台阶, 课桌椅类"
@@ -2829,82 +2774,25 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                 )}
               </label>
 
-              <label className="block">
-                <span className="text-body-mid">适用工序（可选）</span>
-                <select
-                  value={ruleForm.opName}
-                  onChange={(e) => setRuleForm({ ...ruleForm, opName: e.target.value })}
-                  className="aps-select mt-1 w-full"
-                >
-                  <option value="">不限工序</option>
-                  {STANDARD_OPS.map((op) => (
-                    <option key={op} value={op}>
-                      {op}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="text-body-mid">客户等级（可选）</span>
-                <select
-                  value={ruleForm.customerLevel}
-                  onChange={(e) => setRuleForm({ ...ruleForm, customerLevel: e.target.value })}
-                  className="aps-select mt-1 w-full"
-                >
-                  <option value="">不限等级</option>
-                  <option value="VIP">VIP 重点客户</option>
-                  <option value="A">A 级客户</option>
-                  <option value="B">B 级客户</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="flex flex-wrap gap-4 pt-1">
-              <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ruleForm.isNonStandard}
-                  onChange={(e) =>
-                    setRuleForm({ ...ruleForm, isNonStandard: e.target.checked })
-                  }
-                />
-                仅限非标定制件
-              </label>
-              {ruleForm.template_type === 'manual_confirm_block' && (
-                <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleForm.drawingUnconfirmed}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, drawingUnconfirmed: e.target.checked })
-                    }
-                  />
-                  图号尚未确认
-                </label>
-              )}
-              {ruleForm.template_type === 'manual_checklist' && (
-                <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleForm.checklistUnconfirmed}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, checklistUnconfirmed: e.target.checked })
-                    }
-                  />
-                  人工核查项未确认
-                </label>
-              )}
-              {ruleForm.template_type === 'conditional_skip_or_setup' && (
-                <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={ruleForm.crossStainless}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, crossStainless: e.target.checked })
-                    }
-                  />
-                  不锈钢与碳钢跨材质切换
+              {ruleForm.category === 'pre_check' ? (
+                <p className="text-[12px] leading-[18px] text-body-mid">
+                  命中上述标签且尚未人工确认放行的工单将先拦入「待确认」，放行留痕后自动入排。
+                </p>
+              ) : (
+                <label className="block">
+                  <span className="text-body-mid">适用工序（可选）</span>
+                  <select
+                    value={ruleForm.opName}
+                    onChange={(e) => setRuleForm({ ...ruleForm, opName: e.target.value })}
+                    className="aps-select mt-1 w-full"
+                  >
+                    <option value="">不限工序</option>
+                    {STANDARD_OPS.map((op) => (
+                      <option key={op} value={op}>
+                        {op}
+                      </option>
+                    ))}
+                  </select>
                 </label>
               )}
             </div>
@@ -2914,10 +2802,9 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
           <div className="sub-surface space-y-3">
             <div className="text-[13px] font-medium text-ink">执行动作</div>
 
-            {(ruleForm.template_type === 'manual_confirm_block' ||
-              ruleForm.template_type === 'manual_checklist') && (
+            {ruleForm.category === 'pre_check' && (
               <label className="block">
-                <span className="text-body-mid">拦截原因提示</span>
+                <span className="text-body-mid">待确认拦截提示</span>
                 <input
                   value={ruleForm.blockReason}
                   placeholder="如 非标件图号未确认，需人工确认放行后再排产"
@@ -3049,43 +2936,6 @@ export const RulesConfigPage: React.FC<RulesConfigPageProps> = ({
                     />
                   </label>
                 )}
-              </div>
-            )}
-
-            {ruleForm.template_type === 'objective_weight' && (
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block">
-                  <span className="text-body-mid">延期惩罚权重倍数</span>
-                  <input
-                    type="number"
-                    min={1}
-                    step={0.5}
-                    value={ruleForm.tardinessMultiplier}
-                    onChange={(e) =>
-                      setRuleForm({
-                        ...ruleForm,
-                        tardinessMultiplier: Number(e.target.value),
-                      })
-                    }
-                    className="aps-input mt-1 w-full tabular-nums"
-                  />
-                </label>
-                <label className="block">
-                  <span className="text-body-mid">同模具连排加分</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={5}
-                    value={ruleForm.sameMoldBonus}
-                    onChange={(e) =>
-                      setRuleForm({
-                        ...ruleForm,
-                        sameMoldBonus: Number(e.target.value),
-                      })
-                    }
-                    className="aps-input mt-1 w-full tabular-nums"
-                  />
-                </label>
               </div>
             )}
           </div>

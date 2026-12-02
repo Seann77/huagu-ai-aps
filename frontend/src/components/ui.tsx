@@ -323,6 +323,7 @@ export interface GrandchildTabItem {
   key: string;
   label: string;
   count?: number;
+  badgeVariant?: 'warning' | 'neutral' | 'navy';
 }
 
 export interface GrandchildTabsProps {
@@ -339,9 +340,17 @@ export const GrandchildTabs: React.FC<GrandchildTabsProps> = ({
   rightExtra,
 }) => (
   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline -mx-5 -mt-5 px-5">
-    <div role="tablist" className="flex items-center gap-6 overflow-x-auto">
+    <div role="tablist" className="flex flex-wrap items-center gap-6">
       {tabs.map((tab) => {
         const active = activeKey === tab.key;
+        const countStyle =
+          tab.badgeVariant === 'warning'
+            ? 'bg-warning-soft text-warning'
+            : tab.badgeVariant === 'navy'
+            ? 'bg-primary-soft text-primary'
+            : active
+            ? 'bg-primary-soft text-primary'
+            : 'bg-canvas-mid text-body-mid';
         return (
           <button
             key={tab.key}
@@ -349,7 +358,7 @@ export const GrandchildTabs: React.FC<GrandchildTabsProps> = ({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.key)}
-            className={`relative -mb-px inline-flex items-center gap-1.5 border-b-2 py-3 text-[14px] leading-5 transition-colors whitespace-nowrap select-none cursor-pointer ${
+            className={`relative inline-flex items-center gap-1.5 border-b-2 py-3 text-[14px] leading-5 transition-colors whitespace-nowrap select-none cursor-pointer ${
               active
                 ? 'border-primary text-primary font-medium'
                 : 'border-transparent text-body-mid font-normal hover:text-ink hover:border-hairline'
@@ -358,11 +367,7 @@ export const GrandchildTabs: React.FC<GrandchildTabsProps> = ({
             <span>{tab.label}</span>
             {tab.count !== undefined && (
               <span
-                className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill px-1.5 text-[12px] leading-[18px] font-normal tabular-nums ${
-                  active
-                    ? 'bg-primary-soft text-primary'
-                    : 'bg-canvas-mid text-body-mid'
-                }`}
+                className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill px-1.5 text-[12px] leading-[18px] font-normal tabular-nums ${countStyle}`}
               >
                 {tab.count}
               </span>

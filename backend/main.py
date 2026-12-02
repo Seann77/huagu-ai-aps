@@ -17,7 +17,9 @@ from fastapi.staticfiles import StaticFiles
 from backend.agent.service import (
     answer_traceable_chat,
     draft_rule_from_speech,
+    get_agent_status,
     parse_order_text,
+    record_order_feedback,
 )
 from backend.config import DAILY_SHIFTS, FRONTEND_DIST_DIR, HORIZON_START_ISO, get_port
 from backend.db import add_log, db_session, get_setting, now_str, row_to_dict, set_setting
@@ -29,6 +31,7 @@ from backend.excel_io import (
     validate_excel_bytes,
 )
 from backend.schemas import (
+    AgentFeedbackRequest,
     AgentTextRequest,
     CtpRequest,
     MasterItemRequest,
@@ -376,6 +379,7 @@ def get_dashboard() -> dict[str, Any]:
             "rules_global_enabled": bool(strat.get("rules_global_enabled", True)),
             "strategy_mode": strat.get("mode", "balanced"),
             "data_dirty": bool(strat.get("data_dirty", False)),
+            "dirty_reason": strat.get("dirty_reason") or "",
             "kpi": kpi_cards,
             "machine_cards": machine_cards,
             "risk_orders": risk_orders,
@@ -1091,10 +1095,11 @@ def update_order(order_id: str, req: OrderUpdateRequest) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"产品编码 {pcode} 不存在")
         prod = row_to_dict(prod_row)
 
+        prod_changed = req.product_code is not None and req.product_code != o["product_code"]
         tags = (
             list(dict.fromkeys([t.strip() for t in req.tags if t.strip()]))
             if req.tags is not None
-            else json.loads(o["tags_json"])
+            else (json.loads(prod["default_tags_json"]) if prod_changed else json.loads(o["tags_json"]))
         )
         is_ns = req.is_non_standard if req.is_non_standard is not None else bool(o["is_non_standard"])
         is_urg = req.is_urgent if req.is_urgent is not None else bool(o["is_urgent"])
@@ -1291,7 +1296,14 @@ def create_rule(req: RuleCreateRequest) -> dict[str, Any]:
                 tag_dict.append(t)
         set_setting(conn, "tag_dictionary", tag_dict)
 
-        _mark_dirty(conn, f"新增非标规则 {code}（{req.name}），建议前往生产工单重新排产验证生效")
+        # 若新增的是启用规则且当前非标规则库总开关处于关闭状态，自动开启确保立即生效
+        if req.enabled:
+            strat = get_setting(conn, "strategy") or {}
+            if not strat.get("rules_global_enabled", True):
+                strat["rules_global_enabled"] = True
+                set_setting(conn, "strategy", strat)
+
+        _mark_dirty(conn, f"新增非标规则 {code}（{req.name}），建议前往工单与排产重新排产验证生效")
         add_log(
             conn,
             log_type="rule_change",
@@ -1312,9 +1324,9 @@ def patch_rules(req: RulePatchRequest) -> dict[str, Any]:
             strat["rules_global_enabled"] = bool(req.global_enabled)
             strat["data_dirty"] = True
             strat["dirty_reason"] = (
-                "已开启「非标规则库」（Layer 2），前往生产工单点击立即排产查看门禁与约束效果"
+                "已开启「非标规则库」，前往生产工单点击立即排产查看门禁与约束效果"
                 if req.global_enabled
-                else "已关闭「非标规则库」（切换至纯 Layer 1 基础排产），前往生产工单点击立即排产对比"
+                else "已关闭「非标规则库」，当前按基础工艺与排产策略排产，可点击立即排产对比"
             )
             set_setting(conn, "strategy", strat)
             add_log(
@@ -1958,6 +1970,25 @@ def api_agent_chat(req: AgentTextRequest) -> dict[str, Any]:
     with db_session() as conn:
         reply = answer_traceable_chat(conn, req.text)
     return {"ok": True, **reply}
+
+
+@app.get("/api/v1/agent/status")
+def api_agent_status() -> dict[str, Any]:
+    with db_session() as conn:
+        return {"ok": True, **get_agent_status(conn)}
+
+
+@app.post("/api/v1/agent/feedback")
+def api_agent_feedback(req: AgentFeedbackRequest) -> dict[str, Any]:
+    with db_session() as conn:
+        res = record_order_feedback(
+            conn,
+            raw_text=req.raw_text,
+            ai_draft=req.ai_draft,
+            final_order=req.final_order,
+            order_id=req.order_id,
+        )
+    return {"ok": True, **res}
 
 
 @app.post("/api/v1/demo/reset")

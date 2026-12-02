@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -6,14 +6,17 @@ import {
   Download,
   Eye,
   GitCompare,
+  ListTree,
   Pencil,
   Play,
   Plus,
   Sparkles,
+  Table2,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { DateTimeInput } from '../components/DateTimeInput';
 import { ExcelImportModal } from '../components/ExcelImportModal';
 import {
   Badge,
@@ -42,6 +45,9 @@ import {
 
 interface OrdersPageProps {
   initialStatusTab?: 'all' | 'pending_confirm' | 'scheduled';
+  embedded?: boolean;
+  createOrderSignal?: number;
+  importExcelSignal?: number;
   products: ProductItem[];
   scheduling: boolean;
   refreshTick: number;
@@ -55,19 +61,22 @@ interface OrdersPageProps {
 
 const DEFAULT_ORDER_FORM = {
   customer_name: '温州恒通汽配',
-  customer_level: 'A',
   product_code: 'FG-AUTO-M12S',
   quantity: 2000,
   due_date: '2026-12-02 17:00',
-  is_non_standard: true,
   is_urgent: false,
   drawing_confirmed: false,
-  drawing_no: 'DWG-M12S-REV3',
-  tagsText: '非标,带台阶',
+  drawing_no: '',
 };
+
+const isProductNonStandard = (p?: ProductItem | null) =>
+  Boolean(p?.default_tags?.includes('非标') || p?.name?.includes('非标'));
 
 export const OrdersPage: React.FC<OrdersPageProps> = ({
   initialStatusTab = 'all',
+  embedded = false,
+  createOrderSignal = 0,
+  importExcelSignal = 0,
   products,
   scheduling,
   refreshTick,
@@ -106,9 +115,42 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<OrderItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const prevCreateSignal = useRef(createOrderSignal);
+  const prevImportSignal = useRef(importExcelSignal);
+
   useEffect(() => {
     setStatusTab(initialStatusTab);
   }, [initialStatusTab]);
+
+  useEffect(() => {
+    if (createOrderSignal !== prevCreateSignal.current) {
+      prevCreateSignal.current = createOrderSignal;
+      if (createOrderSignal > 0) {
+        const defaultProd =
+          products.find((p) => p.product_code === DEFAULT_ORDER_FORM.product_code) ||
+          products[0] ||
+          null;
+        const defaultProductCode = defaultProd?.product_code || DEFAULT_ORDER_FORM.product_code;
+        setEditingOrderId(null);
+        setOrderForm({
+          ...DEFAULT_ORDER_FORM,
+          product_code: defaultProductCode,
+          drawing_confirmed: !isProductNonStandard(defaultProd),
+          drawing_no: '',
+        });
+        setOrderModalOpen(true);
+      }
+    }
+  }, [createOrderSignal, products]);
+
+  useEffect(() => {
+    if (importExcelSignal !== prevImportSignal.current) {
+      prevImportSignal.current = importExcelSignal;
+      if (importExcelSignal > 0) {
+        setExcelModalOpen(true);
+      }
+    }
+  }, [importExcelSignal]);
 
   const loadOrders = async () => {
     setLoading(true);
@@ -171,32 +213,41 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
     }
   };
 
+  const selectedProduct = useMemo(
+    () => products.find((p) => p.product_code === orderForm.product_code) || null,
+    [products, orderForm.product_code]
+  );
+  const selectedProductTags = selectedProduct?.default_tags || [];
+  const isSelectedNonStandard = isProductNonStandard(selectedProduct);
+
   const openCreateOrderModal = () => {
-    const defaultProductCode =
-      products.find((p) => p.product_code === DEFAULT_ORDER_FORM.product_code)?.product_code ||
-      products[0]?.product_code ||
-      DEFAULT_ORDER_FORM.product_code;
+    const defaultProd =
+      products.find((p) => p.product_code === DEFAULT_ORDER_FORM.product_code) ||
+      products[0] ||
+      null;
+    const defaultProductCode = defaultProd?.product_code || DEFAULT_ORDER_FORM.product_code;
     setEditingOrderId(null);
     setOrderForm({
       ...DEFAULT_ORDER_FORM,
       product_code: defaultProductCode,
+      drawing_confirmed: !isProductNonStandard(defaultProd),
+      drawing_no: '',
     });
     setOrderModalOpen(true);
   };
 
   const openEditOrderModal = (order: OrderItem) => {
+    const prod = products.find((p) => p.product_code === order.product_code) || null;
+    const isNS = isProductNonStandard(prod) || order.is_non_standard;
     setEditingOrderId(order.id);
     setOrderForm({
       customer_name: order.customer_name,
-      customer_level: order.customer_level || 'B',
       product_code: order.product_code,
       quantity: order.quantity,
       due_date: order.due_date,
-      is_non_standard: order.is_non_standard,
       is_urgent: order.is_urgent,
-      drawing_confirmed: order.drawing_confirmed,
-      drawing_no: order.drawing_no || '',
-      tagsText: (order.tags || []).join(', '),
+      drawing_confirmed: isNS ? order.drawing_confirmed : true,
+      drawing_no: isNS && order.drawing_confirmed ? order.drawing_no || '' : '',
     });
     setOrderModalOpen(true);
   };
@@ -210,24 +261,27 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
       onError('请填写有效的订单数量');
       return;
     }
+    if (isSelectedNonStandard && orderForm.drawing_confirmed && !orderForm.drawing_no.trim()) {
+      onError('已选择「已签认图纸」，请填写确认图号 / 工艺卡号');
+      return;
+    }
     setSavingOrder(true);
     try {
-      const tags = orderForm.tagsText
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const tags = [...selectedProductTags];
+      const finalDrawingConfirmed = isSelectedNonStandard ? orderForm.drawing_confirmed : true;
+      const finalDrawingNo =
+        isSelectedNonStandard && orderForm.drawing_confirmed ? orderForm.drawing_no.trim() : '';
 
       if (editingOrderId) {
         await api.updateOrder(editingOrderId, {
           customer_name: orderForm.customer_name.trim(),
-          customer_level: orderForm.customer_level,
           product_code: orderForm.product_code,
           quantity: Number(orderForm.quantity),
           due_date: orderForm.due_date.trim(),
-          is_non_standard: orderForm.is_non_standard,
+          is_non_standard: isSelectedNonStandard,
           is_urgent: orderForm.is_urgent,
-          drawing_confirmed: orderForm.drawing_confirmed,
-          drawing_no: orderForm.drawing_no.trim(),
+          drawing_confirmed: finalDrawingConfirmed,
+          drawing_no: finalDrawingNo,
           tags,
         });
         const oid = editingOrderId;
@@ -239,14 +293,14 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         const res = await api.createOrder({
           source: 'manual',
           customer_name: orderForm.customer_name.trim(),
-          customer_level: orderForm.customer_level,
+          customer_level: 'A',
           product_code: orderForm.product_code,
           quantity: Number(orderForm.quantity),
           due_date: orderForm.due_date.trim(),
-          is_non_standard: orderForm.is_non_standard,
+          is_non_standard: isSelectedNonStandard,
           is_urgent: orderForm.is_urgent,
-          drawing_confirmed: orderForm.drawing_confirmed,
-          drawing_no: orderForm.drawing_no.trim(),
+          drawing_confirmed: finalDrawingConfirmed,
+          drawing_no: finalDrawingNo,
           tags,
         });
         setOrderModalOpen(false);
@@ -284,92 +338,141 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
 
   return (
     <div className="space-y-4">
-      <PageHeader
-        title="生产工单"
-        subtitle="维护生产工单池、处理非标门禁待确认拦截并追踪工序明细"
-        subTabs={[
-          {
-            key: 'all',
-            label: '全部工单',
-            icon: <ClipboardList className="w-4 h-4" strokeWidth={1.5} />,
-            badge: counts.all,
-            badgeVariant: 'neutral',
-          },
-          {
-            key: 'pending_confirm',
-            label: '待确认',
-            icon: <AlertTriangle className="w-4 h-4" strokeWidth={1.5} />,
-            badge: counts.pending_confirm,
-            badgeVariant: counts.pending_confirm > 0 ? 'warning' : 'neutral',
-          },
-          {
-            key: 'scheduled',
-            label: '已排产',
-            icon: <CheckCircle2 className="w-4 h-4" strokeWidth={1.5} />,
-            badge: counts.scheduled,
-            badgeVariant: 'neutral',
-          },
-        ]}
-        activeSubTab={statusTab}
-        onSubTabChange={(k) => setStatusTab(k as 'all' | 'pending_confirm' | 'scheduled')}
-        actions={
-          <>
-            <Button variant="secondary" onClick={() => setExcelModalOpen(true)}>
-              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
-              Excel 导入
-            </Button>
-            <a
-              href={api.ordersExportUrl()}
-              className="inline-flex h-[38px] items-center gap-1.5 rounded-pill border border-hairline bg-canvas-card px-4 text-[14px] font-medium text-ink hover:bg-canvas-soft whitespace-nowrap transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
-              导出工单
-            </a>
-            <Button variant="secondary" onClick={openCreateOrderModal}>
-              <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
-              手动新增
-            </Button>
-            <Button variant="outline" onClick={onOpenAiOrderParser}>
-              <Sparkles className="w-3.5 h-3.5" strokeWidth={1.5} />
-              AI 文本建单
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => onJumpRushInsert(data?.items[0]?.id || 'WO-2611-006')}
-            >
-              <GitCompare className="w-3.5 h-3.5" strokeWidth={1.5} />
-              紧急插单
-            </Button>
-            <Button variant="primary" loading={scheduling} onClick={onTriggerSchedule}>
-              <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
-              立即排产
-            </Button>
-          </>
-        }
-      />
+      {!embedded && (
+        <PageHeader
+          title="生产工单"
+          subTabs={[
+            {
+              key: 'all',
+              label: '全部工单',
+              icon: <ClipboardList className="w-4 h-4" strokeWidth={1.5} />,
+              badge: counts.all,
+              badgeVariant: 'neutral',
+            },
+            {
+              key: 'pending_confirm',
+              label: '待确认',
+              icon: <AlertTriangle className="w-4 h-4" strokeWidth={1.5} />,
+              badge: counts.pending_confirm,
+              badgeVariant: counts.pending_confirm > 0 ? 'warning' : 'neutral',
+            },
+            {
+              key: 'scheduled',
+              label: '已排产',
+              icon: <CheckCircle2 className="w-4 h-4" strokeWidth={1.5} />,
+              badge: counts.scheduled,
+              badgeVariant: 'neutral',
+            },
+          ]}
+          activeSubTab={statusTab}
+          onSubTabChange={(k) => setStatusTab(k as 'all' | 'pending_confirm' | 'scheduled')}
+          actions={
+            <>
+              <Button variant="secondary" onClick={() => setExcelModalOpen(true)}>
+                <Upload className="w-3.5 h-3.5" strokeWidth={1.5} />
+                Excel 导入
+              </Button>
+              <a
+                href={api.ordersExportUrl()}
+                className="inline-flex h-[38px] items-center gap-1.5 rounded-pill border border-hairline bg-canvas-card px-4 text-[14px] font-medium text-ink hover:bg-canvas-soft whitespace-nowrap transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" strokeWidth={1.5} />
+                导出工单
+              </a>
+              <Button variant="secondary" onClick={openCreateOrderModal}>
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.5} />
+                手动新增
+              </Button>
+              <Button variant="outline" onClick={onOpenAiOrderParser}>
+                <Sparkles className="w-3.5 h-3.5" strokeWidth={1.5} />
+                AI 文本建单
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => onJumpRushInsert(data?.items[0]?.id || 'WO-2611-006')}
+              >
+                <GitCompare className="w-3.5 h-3.5" strokeWidth={1.5} />
+                紧急插单
+              </Button>
+              <Button variant="primary" loading={scheduling} onClick={onTriggerSchedule}>
+                <Play className="w-3.5 h-3.5" strokeWidth={1.5} />
+                立即排产
+              </Button>
+            </>
+          }
+        />
+      )}
 
       {/* Main White Module */}
       <div className="content-module space-y-4">
-        {/* Grandchild Tabs: View Mode */}
-        <GrandchildTabs
-          tabs={[
-            { key: 'orders', label: '工单视图', count: data?.items.length ?? 0 },
-            { key: 'details', label: '工序明细视图', count: flatDetails.length },
-          ]}
-          activeKey={viewMode}
-          onChange={(k) => setViewMode(k as 'orders' | 'details')}
-          rightExtra={
-            <span className="tabular-nums">
-              {viewMode === 'orders'
-                ? `共 ${data?.items.length ?? 0} 张工单`
-                : `共 ${flatDetails.length} 道工序明细`}
-            </span>
-          }
-        />
+        {embedded ? (
+          <GrandchildTabs
+            tabs={[
+              { key: 'all', label: '全部工单', count: counts.all },
+              {
+                key: 'pending_confirm',
+                label: '待确认',
+                count: counts.pending_confirm,
+                badgeVariant: counts.pending_confirm > 0 ? 'warning' : 'neutral',
+              },
+              { key: 'scheduled', label: '已排产', count: counts.scheduled },
+            ]}
+            activeKey={statusTab}
+            onChange={(k) => setStatusTab(k as 'all' | 'pending_confirm' | 'scheduled')}
+            rightExtra={
+              <div
+                role="group"
+                aria-label="工单列表视图模式"
+                className="inline-flex h-[30px] items-center rounded-pill border border-hairline bg-canvas-soft p-0.5 text-[12px]"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewMode('orders')}
+                  className={`inline-flex h-[24px] items-center gap-1.5 rounded-pill px-2.5 font-medium transition-colors cursor-pointer ${
+                    viewMode === 'orders'
+                      ? 'bg-canvas-card text-primary border border-hairline/80'
+                      : 'text-body-mid hover:text-ink border border-transparent'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>工单视图</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('details')}
+                  className={`inline-flex h-[24px] items-center gap-1.5 rounded-pill px-2.5 font-medium transition-colors cursor-pointer ${
+                    viewMode === 'details'
+                      ? 'bg-canvas-card text-primary border border-hairline/80'
+                      : 'text-body-mid hover:text-ink border border-transparent'
+                  }`}
+                >
+                  <ListTree className="w-3.5 h-3.5" strokeWidth={1.5} />
+                  <span>工序明细</span>
+                </button>
+              </div>
+            }
+          />
+        ) : (
+          <GrandchildTabs
+            tabs={[
+              { key: 'orders', label: '工单视图', count: data?.items.length ?? 0 },
+              { key: 'details', label: '工序明细视图', count: flatDetails.length },
+            ]}
+            activeKey={viewMode}
+            onChange={(k) => setViewMode(k as 'orders' | 'details')}
+            rightExtra={
+              <span className="tabular-nums">
+                {viewMode === 'orders'
+                  ? `共 ${data?.items.length ?? 0} 张工单`
+                  : `共 ${flatDetails.length} 道工序明细`}
+              </span>
+            }
+          />
+        )}
 
         {/* Orders Table (6 core columns, 48px row height) */}
         {viewMode === 'orders' ? (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-canvas-soft text-[12px] text-body-mid border-y border-hairline">
@@ -406,7 +509,6 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                           <div className="flex items-center gap-1.5">
                             <span className="font-medium text-ink tabular-nums">{o.id}</span>
                             {o.is_urgent && <Badge variant="sunset">加急</Badge>}
-                            {o.customer_level === 'VIP' && <Badge variant="navy">VIP</Badge>}
                           </div>
                           <div className="text-[12px] text-body-mid mt-0.5">
                             {o.customer_name}
@@ -511,7 +613,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </div>
         ) : (
           /* Process Details View */
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto overflow-y-hidden">
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="bg-canvas-soft text-[12px] text-body-mid border-y border-hairline">
@@ -576,7 +678,7 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         title={detailOrder ? `${detailOrder.id} 工单详情` : ''}
         subtitle={
           detailOrder
-            ? `${detailOrder.customer_name}（${detailOrder.customer_level}）· ${detailOrder.product_name}`
+            ? `${detailOrder.customer_name} · ${detailOrder.product_name}`
             : undefined
         }
         onClose={() => setDetailOrder(null)}
@@ -636,13 +738,16 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                   {shortDateTime(detailOrder.predicted_finish)}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-body-mid">图号确认</span>
-                <span className="text-ink">
-                  {detailOrder.drawing_confirmed ? '已确认' : '未确认'}（
-                  {detailOrder.drawing_no || '—'}）
-                </span>
-              </div>
+              {detailOrder.is_non_standard && (
+                <div className="flex justify-between">
+                  <span className="text-body-mid">非标图纸状态</span>
+                  <span className="text-ink">
+                    {detailOrder.drawing_confirmed
+                      ? `已签认（${detailOrder.drawing_no || '—'}）`
+                      : '待工艺确认'}
+                  </span>
+                </div>
+              )}
               <div className="pt-1 flex flex-wrap gap-1.5">
                 {detailOrder.tags.map((t) => (
                   <Badge key={t} variant="navy">
@@ -793,8 +898,8 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
         title={editingOrderId ? `编辑生产工单 · ${editingOrderId}` : '新建生产工单'}
         subtitle={
           editingOrderId
-            ? '修改工单交期、数量、特征标签或图号状态后，请重新排产更新甘特图'
-            : '若勾选「非标定制件」且取消「图号已签认确认」，开启门禁规则后将进入「待确认」'
+            ? '修改工单交期、数量或优先级后，请重新排产更新甘特图'
+            : '选择产品后自动带出工艺特征标签，非标产品可设置图纸确认状态'
         }
         onClose={() => !savingOrder && setOrderModalOpen(false)}
         footer={
@@ -812,44 +917,74 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
           </>
         }
       >
-        <div className="space-y-3 text-[13px]">
-          <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-3.5 text-[13px]">
+          <label className="block">
+            <span className="text-body-mid">客户名称 *</span>
+            <input
+              value={orderForm.customer_name}
+              onChange={(e) => setOrderForm({ ...orderForm, customer_name: e.target.value })}
+              placeholder="输入客户名称"
+              className="aps-input mt-1 w-full"
+            />
+          </label>
+
+          <div className="space-y-2">
             <label className="block">
-              <span className="text-body-mid">客户名称 *</span>
-              <input
-                value={orderForm.customer_name}
-                onChange={(e) => setOrderForm({ ...orderForm, customer_name: e.target.value })}
-                className="aps-input mt-1 w-full"
-              />
-            </label>
-            <label className="block">
-              <span className="text-body-mid">客户等级</span>
+              <span className="text-body-mid">产品编码与名称 *</span>
               <select
-                value={orderForm.customer_level}
-                onChange={(e) => setOrderForm({ ...orderForm, customer_level: e.target.value })}
+                value={orderForm.product_code}
+                onChange={(e) => {
+                  const nextCode = e.target.value;
+                  const nextProd = products.find((p) => p.product_code === nextCode) || null;
+                  const nextIsNS = isProductNonStandard(nextProd);
+                  setOrderForm((prev) => ({
+                    ...prev,
+                    product_code: nextCode,
+                    drawing_confirmed: nextIsNS
+                      ? isSelectedNonStandard
+                        ? prev.drawing_confirmed
+                        : false
+                      : true,
+                    drawing_no: nextIsNS && isSelectedNonStandard ? prev.drawing_no : '',
+                  }));
+                }}
                 className="aps-select mt-1 w-full"
               >
-                <option value="VIP">VIP</option>
-                <option value="A">A 级</option>
-                <option value="B">B 级</option>
+                {products.map((p) => (
+                  <option key={p.product_code} value={p.product_code}>
+                    {p.product_code} · {p.name}
+                  </option>
+                ))}
               </select>
             </label>
-          </div>
 
-          <label className="block">
-            <span className="text-body-mid">产品编码与名称</span>
-            <select
-              value={orderForm.product_code}
-              onChange={(e) => setOrderForm({ ...orderForm, product_code: e.target.value })}
-              className="aps-select mt-1 w-full"
-            >
-              {products.map((p) => (
-                <option key={p.product_code} value={p.product_code}>
-                  {p.product_code} · {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            {selectedProduct && (
+              <div className="rounded-sm border border-hairline bg-canvas-soft px-3 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <span className="text-body-mid">
+                    模具族：<span className="text-ink tabular-nums">{selectedProduct.mold_family}</span>
+                  </span>
+                  <span className="text-body-mid">
+                    材质：<span className="text-ink">{selectedProduct.material}</span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] text-body-mid">产品特征标签</span>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {selectedProductTags.length > 0 ? (
+                      selectedProductTags.map((tag) => (
+                        <Badge key={tag} variant={tag === '非标' ? 'warning' : 'navy'}>
+                          {tag}
+                        </Badge>
+                      ))
+                    ) : (
+                      <span className="text-[12px] text-mute">无特殊标签</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
@@ -865,65 +1000,109 @@ export const OrdersPage: React.FC<OrdersPageProps> = ({
                 className="aps-input mt-1 w-full tabular-nums"
               />
             </label>
-            <label className="block">
-              <span className="text-body-mid">约定交期 *</span>
-              <input
+            <div className="block">
+              <span className="block text-body-mid mb-1">约定交期 *</span>
+              <DateTimeInput
                 value={orderForm.due_date}
-                onChange={(e) => setOrderForm({ ...orderForm, due_date: e.target.value })}
-                className="aps-input mt-1 w-full tabular-nums"
+                onChange={(next) => setOrderForm({ ...orderForm, due_date: next })}
+                ariaLabel="约定交期"
               />
-            </label>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="text-body-mid">特征标签（逗号分隔）</span>
-              <input
-                value={orderForm.tagsText}
-                onChange={(e) => setOrderForm({ ...orderForm, tagsText: e.target.value })}
-                className="aps-input mt-1 w-full"
-              />
-            </label>
-            <label className="block">
-              <span className="text-body-mid">图号 / 工艺卡号</span>
-              <input
-                value={orderForm.drawing_no}
-                onChange={(e) => setOrderForm({ ...orderForm, drawing_no: e.target.value })}
-                className="aps-input mt-1 w-full"
-              />
-            </label>
+          {/* 工单优先级 */}
+          <div className="space-y-1.5">
+            <span className="block text-body-mid">工单优先级</span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setOrderForm({ ...orderForm, is_urgent: false })}
+                className={`h-[34px] rounded-xs border px-3 text-[13px] font-medium transition-colors cursor-pointer ${
+                  !orderForm.is_urgent
+                    ? 'border-primary bg-primary-soft text-primary'
+                    : 'border-hairline bg-canvas-card text-body hover:bg-canvas-soft'
+                }`}
+              >
+                普通工单
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderForm({ ...orderForm, is_urgent: true })}
+                className={`h-[34px] rounded-xs border px-3 text-[13px] font-medium transition-colors cursor-pointer ${
+                  orderForm.is_urgent
+                    ? 'border-sunset bg-sunset-soft text-sunset'
+                    : 'border-hairline bg-canvas-card text-body hover:bg-canvas-soft'
+                }`}
+              >
+                加急工单（优先排产）
+              </button>
+            </div>
+            <p className={`text-[12px] leading-5 ${orderForm.is_urgent ? 'text-sunset' : 'text-body-mid'}`}>
+              {orderForm.is_urgent
+                ? '排单逻辑：在保护已开工任务的前提下，优先于普通工单分配机台并尽早完工，甘特图高亮标示。'
+                : '排单逻辑：按当前排产策略（交期/效率/均衡）正常参与排程优化。'}
+            </p>
           </div>
 
-          <div className="flex flex-wrap gap-5 pt-1">
-            <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-              <input
-                type="checkbox"
-                checked={orderForm.is_non_standard}
-                onChange={(e) =>
-                  setOrderForm({ ...orderForm, is_non_standard: e.target.checked })
-                }
-              />
-              非标定制件
-            </label>
-            <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-              <input
-                type="checkbox"
-                checked={orderForm.is_urgent}
-                onChange={(e) => setOrderForm({ ...orderForm, is_urgent: e.target.checked })}
-              />
-              加急工单
-            </label>
-            <label className="inline-flex items-center gap-2 text-body cursor-pointer">
-              <input
-                type="checkbox"
-                checked={orderForm.drawing_confirmed}
-                onChange={(e) =>
-                  setOrderForm({ ...orderForm, drawing_confirmed: e.target.checked })
-                }
-              />
-              图号已签认确认
-            </label>
-          </div>
+          {/* 仅非标产品自动展开的图纸确认状态区 */}
+          {isSelectedNonStandard && (
+            <div className="rounded-sm border border-hairline bg-canvas-soft/75 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-medium text-ink">非标图纸状态</span>
+                <Badge variant="warning">随非标产品触发</Badge>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOrderForm({ ...orderForm, drawing_confirmed: false, drawing_no: '' })
+                  }
+                  className={`h-[34px] rounded-xs border px-3 text-[13px] font-medium transition-colors cursor-pointer ${
+                    !orderForm.drawing_confirmed
+                      ? 'border-warning bg-warning-soft text-warning'
+                      : 'border-hairline bg-canvas-card text-body hover:bg-canvas-soft'
+                  }`}
+                >
+                  待工艺确认
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOrderForm({
+                      ...orderForm,
+                      drawing_confirmed: true,
+                      drawing_no:
+                        orderForm.drawing_no ||
+                        `DWG-${selectedProduct?.mold_family || 'NS'}-REV1`,
+                    })
+                  }
+                  className={`h-[34px] rounded-xs border px-3 text-[13px] font-medium transition-colors cursor-pointer ${
+                    orderForm.drawing_confirmed
+                      ? 'border-primary bg-primary-soft text-primary'
+                      : 'border-hairline bg-canvas-card text-body hover:bg-canvas-soft'
+                  }`}
+                >
+                  已签认图纸
+                </button>
+              </div>
+
+              {orderForm.drawing_confirmed ? (
+                <label className="block">
+                  <span className="text-[12px] text-body-mid">确认图号 / 工艺卡号 *</span>
+                  <input
+                    value={orderForm.drawing_no}
+                    onChange={(e) => setOrderForm({ ...orderForm, drawing_no: e.target.value })}
+                    placeholder="如 DWG-M12S-REV3"
+                    className="aps-input mt-1 w-full bg-canvas-card"
+                  />
+                </label>
+              ) : (
+                <p className="text-[12px] leading-5 text-body-mid">
+                  开启非标门禁规则时，本单将先进入「待确认」列表；工艺确认放行时再补录正式图号。
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </Modal>
 

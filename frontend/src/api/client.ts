@@ -1,5 +1,7 @@
 import type {
   AgentChatResponse,
+  AgentFeedbackResponse,
+  AgentStatusResponse,
   CtpResponse,
   DashboardResponse,
   DraftOrder,
@@ -348,6 +350,19 @@ export const api = {
     request<AgentChatResponse>('/api/v1/agent/chat', {
       method: 'POST',
       body: JSON.stringify({ text }),
+    }),
+
+  getAgentStatus: () => request<AgentStatusResponse>('/api/v1/agent/status'),
+
+  recordAgentFeedback: (payload: {
+    raw_text: string;
+    ai_draft: Record<string, unknown>;
+    final_order: Record<string, unknown>;
+    order_id?: string;
+  }) =>
+    request<AgentFeedbackResponse>('/api/v1/agent/feedback', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   resetDemo: () =>

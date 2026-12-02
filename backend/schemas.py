@@ -122,6 +122,13 @@ class AgentTextRequest(BaseModel):
     text: str
 
 
+class AgentFeedbackRequest(BaseModel):
+    raw_text: str = ""
+    ai_draft: dict[str, Any]
+    final_order: dict[str, Any]
+    order_id: str = ""
+
+
 class MasterUpdateRequest(BaseModel):
     items: list[dict[str, Any]]
 
